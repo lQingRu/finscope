@@ -36,12 +36,14 @@ export function Transactions({
   const account = defaultAccount ?? accounts.find(({ id }) => id === accountId);
   const unavailable = accountId !== undefined && !account;
   const selectedAccountId = account?.id;
+  const hasSelectedAccount = selectedAccountId !== undefined;
+  const protectCorrection = hasSelectedAccount && (dirty || saving);
   const blocker = useBlocker({
     shouldBlockFn: ({ next }) =>
-      (dirty || saving) &&
+      protectCorrection &&
       (next.routeId !== '/workspace/transactions' ||
         (next.search.account ?? soleAccountId) !== selectedAccountId),
-    enableBeforeUnload: dirty || saving,
+    enableBeforeUnload: protectCorrection,
     withResolver: true,
   });
   const updateCorrectionStatus = useCallback((hasEdits: boolean, inProgress: boolean) => {
@@ -60,10 +62,15 @@ export function Transactions({
   }
 
   useLayoutEffect(() => {
-    if (blocker.status === 'blocked' && saving) blocker.reset();
-  }, [blocker, saving]);
+    if (!hasSelectedAccount) updateCorrectionStatus(false, false);
+  }, [hasSelectedAccount, updateCorrectionStatus]);
 
-  const confirmDiscard = !saving && (blocker.status === 'blocked' || pendingHistoryAction !== undefined);
+  useLayoutEffect(() => {
+    if (blocker.status === 'blocked' && (saving || !hasSelectedAccount)) blocker.reset();
+  }, [blocker, hasSelectedAccount, saving]);
+
+  const confirmDiscard = hasSelectedAccount && !saving &&
+    (blocker.status === 'blocked' || pendingHistoryAction !== undefined);
   useLayoutEffect(() => {
     if (!confirmDiscard) return;
     const dialog = discardDialog.current;

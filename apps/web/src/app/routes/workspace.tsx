@@ -1,6 +1,6 @@
 import type { ReportingPeriod } from "@finscope/contracts/financial-accounts";
 import type { Session } from "@supabase/supabase-js";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useMatch, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { labelFinancialAccounts } from "../../features/financial-accounts/account-labels";
@@ -42,10 +42,20 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
     if (!accountFormOpen) document.getElementById("workspace-title")?.focus();
   }, [view, accountFormOpen]);
   const queryKey = [...workspaceQueryKey, session.user.id];
+  const queryClient = useQueryClient();
   const reportingPeriod = view === "Overview" ? period : undefined;
-  const accounts = useQuery({
+  const accounts = useQuery<Awaited<ReturnType<typeof listAccounts>> | null>({
     queryKey: [...queryKey, "overview", reportingPeriod],
-    queryFn: ({ signal }) => listAccounts(session.access_token, reportingPeriod, signal),
+    queryFn: async ({ signal, queryKey: requestKey }) => {
+      try {
+        return await listAccounts(session.access_token, reportingPeriod, signal);
+      } catch (error) {
+        if (isAccessError(error)) {
+          queryClient.setQueryData(requestKey, (cached) => cached === undefined ? undefined : null);
+        }
+        throw error;
+      }
+    },
     placeholderData: keepPreviousData,
     retry: (failureCount, error) => !isAccessError(error) && failureCount < 1,
   });
@@ -71,7 +81,11 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
     );
   }
 
-  if (accounts.isError) {
+  const accountData = accounts.data;
+  const accountRefreshFailed = Boolean(
+    transactionsMatch && accountData && accounts.isRefetchError && !isAccessError(accounts.error),
+  );
+  if (!accountData || (accounts.isError && !accountRefreshFailed)) {
     if (accounts.error instanceof ApiError && accounts.error.status === 403) {
       return (
         <SignedInShell {...shell}>
@@ -102,7 +116,7 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
     );
   }
 
-  const ownedAccounts = labelFinancialAccounts(accounts.data.accounts);
+  const ownedAccounts = labelFinancialAccounts(accountData.accounts);
   const selectedBrokerage = ownedAccounts.find(({ id, type }) => id === holdingsId && type === "brokerage");
   const token = session.access_token;
 
@@ -130,6 +144,14 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
     <SignedInShell {...shell} quickActions={quickActions} contextualActions={isAccounts && !accountFormOpen && (
       <Button id="open-account-action" onClick={openAccountForm}>Open a financial account</Button>
     )}>
+      {accountRefreshFailed && (
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <StateMessage kind="error">FinScope couldn’t refresh your financial accounts.</StateMessage>
+          <Button variant="outline" disabled={accounts.isFetching} onClick={() => void accounts.refetch()}>
+            Retry account refresh
+          </Button>
+        </div>
+      )}
       {activityNotice && (
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <StateMessage kind="success">{activityNotice.message}</StateMessage>
@@ -170,7 +192,7 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
           queryKey={queryKey} refreshAccounts={accounts.refetch} />
       ) : (
         <Overview
-          summary={accounts.data.summary}
+          summary={accountData.summary}
           accounts={ownedAccounts}
           period={period}
           isReportingPeriodLoading={accounts.isPlaceholderData}

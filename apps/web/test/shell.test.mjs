@@ -80,7 +80,9 @@ async function openWorkspace(t, {
     }
     const path = new URL(route.request().url()).pathname;
     if (route.request().method() !== "GET" && write) return write(route, records);
-    if (path === "/financial-accounts" && accountsStatus === 200) {
+    if (path === "/financial-accounts") {
+      const status = typeof accountsStatus === "function" ? accountsStatus(records) : accountsStatus;
+      if (status !== 200) return route.fulfill({ status, json: {} });
       return route.fulfill({ json: {
         accounts: records,
         summary: {
@@ -90,7 +92,6 @@ async function openWorkspace(t, {
         },
       } });
     }
-    if (path === "/financial-accounts") return route.fulfill({ status: accountsStatus, json: {} });
     if (records.some(({ id }) => path === `/financial-accounts/${id}/holdings`)) {
       return route.fulfill({ json: { holdings: [], trades: [] } });
     }
@@ -998,6 +999,90 @@ test("protects a correction draft when history controls would close it", async (
   assert.equal(await amount.inputValue(), "5.00");
   await cancel.press("Enter");
   await editTrain.and(page.locator(":focus")).waitFor();
+});
+
+test("preserves a correction draft when a background account refresh fails", async (t) => {
+  const [bank] = historyAccounts;
+  const transaction = {
+    id: "50000000-0000-4000-8000-000000000035", accountId: bank.id, type: "expense",
+    category: "Food", amount: "12.34", date: "2026-06-02", description: null,
+  };
+  let accountsStatus = 200;
+  const page = await openWorkspace(t, {
+    path: `/transactions?account=${bank.id}`,
+    accounts: historyAccounts,
+    accountsStatus: () => accountsStatus,
+    readHistory: (route) => route.fulfill({ json: { transactions: [transaction], transfers: [] } }),
+  });
+  const edit = page.getByRole("button", { name: /^Edit Food transaction/ });
+  const amount = page.getByRole("region", { name: "Edit transaction" }).getByLabel("Amount (SGD)");
+  await edit.press("Enter");
+  await amount.fill("25.75");
+
+  accountsStatus = 503;
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  const warning = page.getByRole("alert").filter({ hasText: "FinScope couldn’t refresh your financial accounts." });
+  await warning.waitFor();
+  assert.equal(await amount.inputValue(), "25.75");
+
+  accountsStatus = 200;
+  await page.getByRole("button", { name: "Retry account refresh" }).click();
+  await warning.waitFor({ state: "hidden" });
+  assert.equal(await amount.inputValue(), "25.75");
+
+  accountsStatus = 403;
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await page.getByRole("heading", { name: "Access restricted" }).waitFor();
+  await amount.waitFor({ state: "hidden" });
+
+  accountsStatus = 503;
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await page.getByRole("heading", { name: "Accounts unavailable" }).waitFor();
+  assert.equal(await page.getByRole("table", { name: "Transaction history" }).count(), 0);
+});
+
+test("allows selecting a replacement account when the edited account disappears during a save", async (t) => {
+  const [bank, brokerage] = historyAccounts;
+  const transaction = {
+    id: "50000000-0000-4000-8000-000000000036", accountId: bank.id, type: "expense",
+    category: "Food", amount: "12.34", date: "2026-06-02", description: null,
+  };
+  let removeAccount = false;
+  const saveResponse = Promise.withResolvers();
+  const page = await openWorkspace(t, {
+    path: `/transactions?account=${bank.id}`,
+    accounts: historyAccounts,
+    accountsStatus: (records) => {
+      if (removeAccount) records.splice(0, records.length, brokerage);
+      return 200;
+    },
+    readHistory: (route, account) => route.fulfill({ json: {
+      transactions: account.id === bank.id ? [transaction] : [], transfers: [],
+    } }),
+    write: async (route) => {
+      assert.equal(route.request().method(), "PATCH");
+      await saveResponse.promise;
+      return route.fulfill({ status: 404, json: {} });
+    },
+  });
+  const draft = page.getByRole("region", { name: "Edit transaction" });
+  await page.getByRole("button", { name: /^Edit Food transaction/ }).press("Enter");
+  await draft.getByLabel("Amount (SGD)").fill("25.75");
+  try {
+    await draft.getByRole("button", { name: "Save transaction" }).click();
+    await draft.getByRole("button", { name: "Saving changes…" }).waitFor();
+    removeAccount = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await page.getByRole("alert").filter({ hasText: "This financial account is no longer available." }).waitFor();
+    await draft.waitFor({ state: "hidden" });
+
+    await page.getByLabel("Financial account", { exact: true }).selectOption(brokerage.id);
+    await page.waitForURL(`**/transactions?account=${brokerage.id}`, { timeout: 5000 });
+    await page.getByText("No transactions recorded for this account.").waitFor();
+    assert.equal(await page.getByRole("dialog", { name: "Discard unsaved changes?" }).count(), 0);
+  } finally {
+    saveResponse.resolve();
+  }
 });
 
 test("keeps a correction draft when cancelling an account switch and discards it on confirmation", async (t) => {
