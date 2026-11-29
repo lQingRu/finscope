@@ -53,6 +53,7 @@ after(async () => {
 
 async function openWorkspace(t, {
   viewport, signedIn = true, accountsStatus = 200, accounts = [], path = "/", readHistory, write,
+  beforeGoto,
 } = {}) {
   const records = [...accounts];
   const context = await browser.newContext({
@@ -108,6 +109,7 @@ async function openWorkspace(t, {
     }
     return route.abort();
   });
+  await beforeGoto?.(page);
   await page.goto(new URL(path, address).href);
   return page;
 }
@@ -1168,6 +1170,24 @@ test("allows Back from a clean transfer editor and protects unsaved edits when l
   await confirm.getByRole("button", { name: "Discard changes" }).press("Enter");
   await accountsHeading.waitFor();
   await draft.waitFor({ state: "hidden" });
+});
+
+test("reloads the same Transactions URL after a workspace download fails", async (t) => {
+  const [bank] = historyAccounts;
+  const path = `/transactions?account=${bank.id}`;
+  let blockDownload = true;
+  const page = await openWorkspace(t, {
+    path,
+    accounts: [bank],
+    beforeGoto: (page) => page.route(/\/(assets\/workspace-[^/]+\.js|src\/app\/routes\/workspace\.tsx)(\?.*)?$/,
+      (route) => blockDownload ? route.abort() : route.continue()),
+  });
+  await page.getByRole("alert").filter({ hasText: "FinScope couldn’t load your workspace." }).waitFor();
+  assert.equal(new URL(page.url()).pathname + new URL(page.url()).search, path);
+  blockDownload = false;
+  await page.getByRole("button", { name: "Reload page" }).press("Enter");
+  await page.getByRole("heading", { name: bank.name }).waitFor();
+  assert.equal(new URL(page.url()).pathname + new URL(page.url()).search, path);
 });
 
 test("shows the Google sign-in screen to a signed-out visitor", async (t) => {

@@ -8,7 +8,10 @@ import { Brand } from "../layouts/signed-in-shell";
 import { workspaceQueryKey } from "../workspace-query-key";
 import { auth } from "./auth";
 
-const Workspace = lazy(() => import("../routes/workspace").then(({ Workspace }) => ({ default: Workspace })));
+const Workspace = lazy(() => import("../routes/workspace").then(
+  ({ Workspace }) => ({ default: Workspace }),
+  () => ({ default: WorkspaceDownloadError }),
+));
 
 function SessionPage({ children }: { children: ReactNode }) {
   return (
@@ -22,6 +25,19 @@ function SessionPage({ children }: { children: ReactNode }) {
         {children}
       </main>
     </div>
+  );
+}
+
+function WorkspaceDownloadError() {
+  return (
+    <SessionPage>
+      <section className="mx-auto mt-12 max-w-md ui-card p-6 sm:p-8">
+        <div role="alert">
+          <h1 className="text-2xl font-semibold">FinScope couldn’t load your workspace.</h1>
+        </div>
+        <Button className="mt-6" onClick={() => window.location.reload()}>Reload page</Button>
+      </section>
+    </SessionPage>
   );
 }
 
