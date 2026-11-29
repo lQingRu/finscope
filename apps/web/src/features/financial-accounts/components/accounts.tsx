@@ -2,6 +2,7 @@ import { accountOpeningAfterActivityMessage, accountTypes, correctFinancialAccou
 import type { AccountWithBalance, CorrectFinancialAccount, FinancialAccount } from "@finscope/contracts/financial-accounts";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { AccountApiError, correctAccount, deleteAccount, openAccount } from "../api/account-api";
@@ -19,14 +20,12 @@ const defaultAccountType = "bank";
 
 type AccountFormContext = { token: string; queryKey: readonly string[] };
 
-type HistoryControl = {
-  historyId?: string;
-  onHistory: (accountId: string) => void;
+type HoldingsControl = {
   holdingsId?: string;
   onHoldings: (accountId: string) => void;
 };
 
-function AccountRow({ account, token, queryKey, historyId, onHistory, holdingsId, onHoldings }: AccountFormContext & HistoryControl & { account: LabeledAccount<AccountWithBalance> }) {
+function AccountRow({ account, token, queryKey, holdingsId, onHoldings }: AccountFormContext & HoldingsControl & { account: LabeledAccount<AccountWithBalance> }) {
   const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState("");
   const editButton = useRef<HTMLButtonElement>(null);
@@ -70,11 +69,8 @@ function AccountRow({ account, token, queryKey, historyId, onHistory, holdingsId
         </td>
         <td role="cell">
           <div className="account-row-actions">
-            <Button id={`history-${account.id}`} variant="outline" aria-label={`View history for ${account.label}`}
-              aria-expanded={historyId === account.id}
-              aria-controls={historyId === account.id ? "account-transaction-history" : undefined}
-              onClick={() => onHistory(account.id)}
-            >View history</Button>
+            <Link to="/transactions" search={{ account: account.id }} aria-label={`View history for ${account.label}`}
+              className="ui-button border border-control bg-surface text-ink hover:bg-surface-muted">View history</Link>
             {account.type === "brokerage" && (
               <Button id={`holdings-${account.id}`} variant="outline" aria-label={`View holdings for ${account.label}`}
                 aria-expanded={holdingsId === account.id}
@@ -140,7 +136,7 @@ function AccountRow({ account, token, queryKey, historyId, onHistory, holdingsId
   );
 }
 
-export function AccountList({ accounts, token, queryKey, historyId, onHistory, holdingsId, onHoldings, onOpenAccount }: AccountFormContext & HistoryControl & {
+export function AccountList({ accounts, token, queryKey, holdingsId, onHoldings, onOpenAccount }: AccountFormContext & HoldingsControl & {
   accounts: LabeledAccount<AccountWithBalance>[];
   onOpenAccount: () => void;
 }) {
@@ -164,7 +160,7 @@ export function AccountList({ accounts, token, queryKey, historyId, onHistory, h
             </thead>
             <tbody role="rowgroup">
               {accounts.map((account) => (
-                <AccountRow key={account.id} account={account} token={token} queryKey={queryKey} historyId={historyId} onHistory={onHistory}
+                <AccountRow key={account.id} account={account} token={token} queryKey={queryKey}
                   holdingsId={holdingsId} onHoldings={onHoldings} />
               ))}
             </tbody>

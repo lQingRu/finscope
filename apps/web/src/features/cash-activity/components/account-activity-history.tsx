@@ -22,12 +22,11 @@ const historyFilterForm = z.preprocess(
 );
 type HistoryEditor = { kind: "transaction" | "transfer"; id: string };
 
-export function AccountActivityHistory({ account, accounts, token, queryKey, onClose }: {
+export function AccountActivityHistory({ account, accounts, token, queryKey }: {
   account: LabeledAccount;
   accounts: LabeledAccount[];
   token: string;
   queryKey: readonly string[];
-  onClose: () => void;
 }) {
   const [filters, setFilters] = useState<TransactionHistoryQuery>({});
   const [editor, setEditor] = useState<HistoryEditor>();
@@ -66,7 +65,6 @@ export function AccountActivityHistory({ account, accounts, token, queryKey, onC
     retry: (count, error) => !isAccessError(error)
       && !(error instanceof TransactionApiError && error.status === 404) && count < 1,
   });
-  useEffect(() => { heading.current?.focus(); }, []);
   useEffect(() => {
     const dialog = deleteDialog.current;
     if (deleting && dialog && !dialog.open) dialog.showModal();
@@ -113,14 +111,9 @@ export function AccountActivityHistory({ account, accounts, token, queryKey, onC
   }
 
   return (
-    <section id="account-transaction-history" aria-labelledby={headingId} className="min-w-0 rounded-xl border border-line bg-surface p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 id={headingId} ref={heading} tabIndex={-1} className="text-lg font-semibold">Transaction history</h2>
-          <p className="mt-1 break-words text-sm text-muted">{account.label}</p>
-        </div>
-        <Button variant="outline" onClick={onClose}>Close history</Button>
-      </div>
+    <section aria-labelledby={headingId} className="min-w-0 rounded-xl border border-line bg-surface p-5">
+      <h2 id={headingId} ref={heading} tabIndex={-1} className="text-lg font-semibold">Transaction history</h2>
+      <p className="mt-1 break-words text-sm text-muted">{account.label}</p>
       <form className="mt-4 grid gap-3" aria-label="Filter transaction history" onSubmit={handleSubmit(applyFilters)} noValidate>
         <div className="grid gap-3 sm:grid-cols-2">
           <FormField label="Filter by type" error={errors.type?.message}>
