@@ -784,6 +784,91 @@ test("keeps transaction corrections and deletion retryable after validation and 
   await empty.waitFor();
 });
 
+test("keeps a correction draft when cancelling an account switch and discards it on confirmation", async (t) => {
+  const [bank, brokerage] = historyAccounts;
+  const transaction = {
+    id: "50000000-0000-4000-8000-000000000027", accountId: bank.id, type: "expense",
+    category: "Food", amount: "12.34", date: "2026-06-02", description: null,
+  };
+  const page = await openWorkspace(t, {
+    path: `/transactions?account=${bank.id}`,
+    accounts: historyAccounts,
+    readHistory: (route, account) => route.fulfill({ json: {
+      transactions: account.id === bank.id ? [transaction] : [], transfers: [],
+    } }),
+  });
+  const history = page.getByRole("region", { name: "Transaction history" });
+  const selector = page.getByRole("combobox", { name: "Financial account", exact: true }).first();
+  const edit = history.getByRole("button", { name: /^Edit Food transaction/ });
+  const draft = history.getByRole("region", { name: "Edit transaction" });
+  const amount = draft.getByLabel("Amount (SGD)");
+  const confirm = page.getByRole("dialog", { name: "Discard unsaved changes?" });
+
+  await edit.press("Enter");
+  await amount.fill("25.75");
+  await selector.focus();
+  await selector.selectOption(brokerage.id);
+  const keepEditing = confirm.getByRole("button", { name: "Keep editing" });
+  await keepEditing.and(page.locator(":focus")).waitFor();
+  await keepEditing.press("Enter");
+  await confirm.waitFor({ state: "hidden" });
+  await selector.and(page.locator(":focus")).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("account"), bank.id);
+  assert.equal(await selector.inputValue(), bank.id);
+  assert.equal(await amount.inputValue(), "25.75");
+
+  await selector.selectOption(brokerage.id);
+  await confirm.getByRole("button", { name: "Discard changes" }).press("Enter");
+  await page.waitForURL(`**/transactions?account=${brokerage.id}`);
+  await history.getByRole("heading", { name: brokerage.name }).waitFor();
+  await selector.selectOption(bank.id);
+  await edit.press("Enter");
+  assert.equal(await amount.inputValue(), "12.34");
+});
+
+test("allows Back from a clean transfer editor and protects unsaved edits when leaving Transactions", async (t) => {
+  const [bank, brokerage] = historyAccounts;
+  const transfer = {
+    id: "50000000-0000-4000-8000-000000000028", sourceAccountId: bank.id, destinationAccountId: brokerage.id,
+    amount: "10.00", date: "2026-06-02", direction: "outgoing",
+  };
+  const page = await openWorkspace(t, {
+    path: "/accounts",
+    accounts: historyAccounts,
+    readHistory: (route) => route.fulfill({ json: { transactions: [], transfers: [transfer] } }),
+  });
+  const accountsHeading = page.getByRole("heading", { name: "Accounts", exact: true });
+  const accountsLink = page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Accounts" });
+  const bankHistory = page.getByRole("link", { name: `View history for ${bank.name}` });
+  const edit = page.getByRole("button", { name: /^Edit outgoing transfer/ });
+  const draft = page.getByRole("region", { name: "Edit transfer" });
+  const amount = draft.getByLabel("Amount (SGD)");
+  const confirm = page.getByRole("dialog", { name: "Discard unsaved changes?" });
+
+  await bankHistory.click();
+  await edit.press("Enter");
+  await draft.waitFor();
+  await page.evaluate(() => history.back());
+  await accountsHeading.waitFor();
+  assert.equal(await confirm.count(), 0);
+
+  await bankHistory.click();
+  await edit.press("Enter");
+  await amount.fill("15.55");
+  await accountsLink.press("Enter");
+  await confirm.waitFor();
+  await page.keyboard.press("Escape");
+  await confirm.waitFor({ state: "hidden" });
+  await accountsLink.and(page.locator(":focus")).waitFor();
+  assert.equal(new URL(page.url()).pathname, "/transactions");
+  assert.equal(await amount.inputValue(), "15.55");
+
+  await page.evaluate(() => history.back());
+  await confirm.getByRole("button", { name: "Discard changes" }).press("Enter");
+  await accountsHeading.waitFor();
+  await draft.waitFor({ state: "hidden" });
+});
+
 test("shows the Google sign-in screen to a signed-out visitor", async (t) => {
   const page = await openWorkspace(t, { path: "/accounts?open=true", signedIn: false });
   await page.getByRole("heading", { name: "Sign in to FinScope" }).waitFor();

@@ -1,8 +1,8 @@
-import { Link, useNavigate } from '@tanstack/react-router';
-import { useEffect, useId, useRef } from 'react';
+import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { AccountActivityHistory } from '../../features/cash-activity/components/account-activity-history';
 import type { LabeledAccount } from '../../features/financial-accounts/account-labels';
-import { buttonVariants } from '../../shared/ui/button';
+import { Button, buttonVariants } from '../../shared/ui/button';
 import { FormField } from '../../shared/ui/form-field';
 import { StateMessage } from '../../shared/ui/state-message';
 
@@ -21,12 +21,52 @@ export function Transactions({
   const headingId = useId();
   const historyHeading = useRef<HTMLHeadingElement>(null);
   const recoveryAccountId = useRef<string>(undefined);
+  const discardDialog = useRef<HTMLDialogElement>(null);
+  const discardTitle = useId();
+  const discardDescription = useId();
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const soleAccountId = accounts.length === 1 ? accounts[0].id : undefined;
   const defaultAccount =
     accountId === undefined && accounts.length === 1 ? accounts[0] : undefined;
   const defaultAccountId = defaultAccount?.id;
   const account = defaultAccount ?? accounts.find(({ id }) => id === accountId);
   const unavailable = accountId !== undefined && !account;
   const selectedAccountId = account?.id;
+  const blocker = useBlocker({
+    shouldBlockFn: ({ next }) =>
+      (dirty || saving) &&
+      (next.routeId !== '/workspace/transactions' ||
+        (next.search.account ?? soleAccountId) !== selectedAccountId),
+    enableBeforeUnload: dirty || saving,
+    withResolver: true,
+  });
+  const updateCorrectionStatus = useCallback((hasEdits: boolean, inProgress: boolean) => {
+    setDirty(hasEdits);
+    setSaving(inProgress);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (blocker.status !== 'blocked') return;
+    if (saving) {
+      blocker.reset();
+      return;
+    }
+    const dialog = discardDialog.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, [blocker, saving]);
+
+  function keepEditing() {
+    discardDialog.current?.close();
+    blocker.reset?.();
+  }
+
+  function discardChanges() {
+    discardDialog.current?.close();
+    updateCorrectionStatus(false, false);
+    blocker.proceed?.();
+  }
 
   useEffect(() => {
     if (defaultAccountId) {
@@ -105,9 +145,33 @@ export function Transactions({
             headingRef={historyHeading}
             token={token}
             queryKey={queryKey}
+            onCorrectionStatusChange={updateCorrectionStatus}
           />
         )}
       </div>
+      {blocker.status === 'blocked' && !saving && (
+        <dialog
+          ref={discardDialog}
+          className='ui-dialog'
+          aria-labelledby={discardTitle}
+          aria-describedby={discardDescription}
+          onCancel={(event) => {
+            event.preventDefault();
+            keepEditing();
+          }}
+        >
+          <h2 id={discardTitle} className='text-lg font-semibold'>
+            Discard unsaved changes?
+          </h2>
+          <p id={discardDescription} className='mt-2 text-sm text-muted'>
+            Your entries will be lost if you leave this form.
+          </p>
+          <div className='mt-4 flex flex-wrap justify-end gap-2'>
+            <Button variant='outline' autoFocus onClick={keepEditing}>Keep editing</Button>
+            <Button onClick={discardChanges}>Discard changes</Button>
+          </div>
+        </dialog>
+      )}
     </div>
   );
 }

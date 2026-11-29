@@ -3,7 +3,7 @@ import type { Transaction, TransactionHistoryQuery } from "@finscope/contracts/t
 import type { Transfer, TransferHistoryEntry } from "@finscope/contracts/transfers";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, useEffect, useId, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
@@ -28,17 +28,23 @@ function isUnavailableHistory(error: unknown) {
   return error instanceof TransactionApiError && error.status === 404;
 }
 
-export function AccountActivityHistory({ account, accounts, headingId, headingRef: heading, token, queryKey }: {
+export function AccountActivityHistory({ account, accounts, headingId, headingRef: heading, token, queryKey, onCorrectionStatusChange }: {
   account: LabeledAccount;
   accounts: LabeledAccount[];
   headingId: string;
   headingRef: RefObject<HTMLHeadingElement | null>;
   token: string;
   queryKey: readonly string[];
+  onCorrectionStatusChange: (dirty: boolean, saving: boolean) => void;
 }) {
   const [filters, setFilters] = useState<TransactionHistoryQuery>({});
   const [editor, setEditor] = useState<HistoryEditor>();
   const activeEditor = useRef<HistoryEditor | undefined>(undefined);
+  const changeEditor = useCallback((next?: HistoryEditor) => {
+    activeEditor.current = next;
+    setEditor(next);
+    onCorrectionStatusChange(false, false);
+  }, [onCorrectionStatusChange]);
   const { register, handleSubmit, reset, setValue, watch, formState: { errors } } = useForm({
     defaultValues: emptyFilters,
     resolver: zodResolver(historyFilterForm),
@@ -92,19 +98,11 @@ export function AccountActivityHistory({ account, accounts, headingId, headingRe
         heading.current?.focus();
       }
       if (deleting) setDeleting(undefined);
-      if (activeEditor.current) {
-        activeEditor.current = undefined;
-        setEditor(undefined);
-      }
+      if (activeEditor.current) changeEditor();
       return;
     }
     if (deleting && dialog && !dialog.open) dialog.showModal();
-  }, [deleting, heading, historyBlocked]);
-
-  function changeEditor(next?: HistoryEditor) {
-    activeEditor.current = next;
-    setEditor(next);
-  }
+  }, [changeEditor, deleting, heading, historyBlocked]);
 
   function applyFilters(filters: TransactionHistoryQuery) {
     changeEditor();
@@ -281,9 +279,11 @@ export function AccountActivityHistory({ account, accounts, headingId, headingRe
                           {isTransfer
                             ? <TransferForm accounts={accounts} token={token} queryKey={queryKey}
                               transfer={entry} onCancel={() => finishEditing(editor)}
+                              onStatusChange={onCorrectionStatusChange}
                               onCorrected={(saved) => finishEditing(editor, saved)} />
                             : <TransactionForm accounts={accounts} token={token} queryKey={queryKey}
                               transaction={entry} onCancel={() => finishEditing(editor)}
+                              onStatusChange={onCorrectionStatusChange}
                               onCorrected={(saved) => finishEditing(editor, saved)} />}
                         </td>
                       </tr>
