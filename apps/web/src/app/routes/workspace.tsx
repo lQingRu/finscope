@@ -14,9 +14,8 @@ import { Button } from "../../shared/ui/button";
 import { StateMessage } from "../../shared/ui/state-message";
 import { SignedInShell } from "../layouts/signed-in-shell";
 import { QuickActions } from "../quick-actions";
+import { workspaceQueryKey } from "../workspace-query-key";
 import { Transactions } from "./transactions";
-
-export const accountsQueryKey = ["financial-accounts"] as const;
 
 export function Workspace({ session, signingOut, onSignOut, signOutError }: {
   session: Session;
@@ -42,7 +41,7 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
     setAccountNotice("");
     if (!accountFormOpen) document.getElementById("workspace-title")?.focus();
   }, [view, accountFormOpen]);
-  const queryKey = [...accountsQueryKey, session.user.id];
+  const queryKey = [...workspaceQueryKey, session.user.id];
   const reportingPeriod = view === "Overview" ? period : undefined;
   const accounts = useQuery({
     queryKey: [...queryKey, "overview", reportingPeriod],
