@@ -11,11 +11,13 @@ export function Transactions({
   accounts,
   token,
   queryKey,
+  refreshAccounts,
 }: {
   accountId?: string;
   accounts: LabeledAccount[];
   token: string;
   queryKey: readonly string[];
+  refreshAccounts: () => void;
 }) {
   const navigate = useNavigate({ from: '/transactions' });
   const headingId = useId();
@@ -162,6 +164,7 @@ export function Transactions({
             onCorrectionStatusChange={updateCorrectionStatus}
             onRequestHistoryAction={requestHistoryAction}
             correctionSaving={saving}
+            onAccountUnavailable={refreshAccounts}
           />
         )}
       </div>

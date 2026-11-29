@@ -30,7 +30,7 @@ function isUnavailableHistory(error: unknown) {
 
 export function AccountActivityHistory({
   account, accounts, headingId, headingRef: heading, token, queryKey,
-  onCorrectionStatusChange, onRequestHistoryAction, correctionSaving,
+  onCorrectionStatusChange, onRequestHistoryAction, correctionSaving, onAccountUnavailable,
 }: {
   account: LabeledAccount;
   accounts: LabeledAccount[];
@@ -41,6 +41,7 @@ export function AccountActivityHistory({
   onCorrectionStatusChange: (dirty: boolean, saving: boolean) => void;
   onRequestHistoryAction: (action: () => void) => void;
   correctionSaving: boolean;
+  onAccountUnavailable: () => void;
 }) {
   const [filters, setFilters] = useState<TransactionHistoryQuery>({});
   const [editor, setEditor] = useState<HistoryEditor>();
@@ -77,14 +78,17 @@ export function AccountActivityHistory({
       }
     },
   });
-  const accountHistoryKey = [...queryKey, "transactions", account.id];
+  const historyKey = [...queryKey, "transactions"];
+  const accountHistoryKey = [...historyKey, account.id];
   const history = useQuery({
     queryKey: [...accountHistoryKey, filters],
     queryFn: async ({ signal }) => {
       try {
         return await listTransactions(token, account.id, filters, signal);
       } catch (error) {
-        if (isAccessError(error) || isUnavailableHistory(error)) {
+        if (isAccessError(error)) {
+          queryClient.removeQueries({ queryKey: historyKey, type: "inactive" });
+        } else if (isUnavailableHistory(error)) {
           queryClient.removeQueries({ queryKey: accountHistoryKey, type: "inactive" });
         }
         throw error;
@@ -95,6 +99,10 @@ export function AccountActivityHistory({
   const accessDenied = isAccessError(history.error);
   const unavailable = isUnavailableHistory(history.error);
   const historyBlocked = accessDenied || unavailable;
+  useEffect(() => {
+    if (unavailable) onAccountUnavailable();
+  }, [onAccountUnavailable, unavailable]);
+
   const editedEntries = editor?.kind === "transfer" ? history.data?.transfers : history.data?.transactions;
   const editorMissing = Boolean(editor && history.isSuccess && !editedEntries?.some(({ id }) => id === editor.id));
   useEffect(() => {

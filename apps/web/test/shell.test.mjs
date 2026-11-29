@@ -96,7 +96,7 @@ async function openWorkspace(t, {
     }
     const historyAccount = records.find(({ id }) => path === `/financial-accounts/${id}/transactions`);
     if (historyAccount) {
-      if (readHistory) return readHistory(route, historyAccount);
+      if (readHistory) return readHistory(route, historyAccount, records);
       return route.fulfill({ json: { transactions: [], transfers: [] } });
     }
     if (path === "/portfolio") {
@@ -615,6 +615,84 @@ test("removes cached history and its open confirmation when a refresh loses acce
         unfilteredResponse.resolve();
       }
       await error.waitFor();
+    });
+  }
+});
+
+test("offers another account when the sole known account becomes unavailable", async (t) => {
+  const [bank, brokerage] = historyAccounts;
+  const transaction = {
+    id: "50000000-0000-4000-8000-000000000033", accountId: bank.id, type: "expense",
+    category: "Food", amount: "12.34", date: "2026-06-02", description: "Original account expense",
+  };
+  const page = await openWorkspace(t, {
+    path: `/transactions?account=${bank.id}`,
+    accounts: [bank],
+    readHistory: (route, account, records) => {
+      if (account.id === bank.id && new URL(route.request().url()).searchParams.has("type")) {
+        records.splice(0, records.length, brokerage);
+        return route.fulfill({ status: 404, json: {} });
+      }
+      return route.fulfill({ json: { transactions: account.id === bank.id ? [transaction] : [], transfers: [] } });
+    },
+  });
+  await page.getByText(transaction.description).waitFor();
+  const account = page.getByLabel("Financial account", { exact: true });
+  assert.equal(await account.count(), 0);
+
+  await page.getByLabel("Filter by type").selectOption("expense");
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await page.getByRole("alert").filter({ hasText: "This financial account is no longer available." }).waitFor();
+  await account.getByRole("option", { name: brokerage.name }).waitFor({ state: "attached", timeout: 5000 });
+  assert.equal(await account.getByRole("option", { name: bank.name }).count(), 0);
+  await account.selectOption(brokerage.id);
+  await page.waitForURL(`**/transactions?account=${brokerage.id}`);
+  await page.getByRole("heading", { name: brokerage.name }).and(page.locator(":focus")).waitFor();
+  await page.getByText("No transactions recorded for this account.").waitFor();
+});
+
+test("requires fresh history for a previously viewed account after workspace access is denied", async (t) => {
+  const [bank, brokerage] = historyAccounts;
+  const transaction = {
+    id: "50000000-0000-4000-8000-000000000032", accountId: brokerage.id, type: "expense",
+    category: "Food", amount: "12.34", date: "2026-06-02", description: "Previously viewed expense",
+  };
+
+  for (const status of [401, 403]) {
+    await t.test(`history returns ${status}`, async (t) => {
+      let denied = false;
+      const brokerageResponse = Promise.withResolvers();
+      const page = await openWorkspace(t, {
+        path: `/transactions?account=${brokerage.id}`,
+        accounts: historyAccounts,
+        readHistory: async (route, account) => {
+          if (denied) {
+            if (account.id === brokerage.id) await brokerageResponse.promise;
+            return route.fulfill({ status, json: {} });
+          }
+          return route.fulfill({ json: { transactions: account.id === brokerage.id ? [transaction] : [], transfers: [] } });
+        },
+      });
+      const historyView = page.getByRole("region", { name: "Transaction history" });
+      const cachedExpense = historyView.getByText("Previously viewed expense");
+      const account = page.getByLabel("Financial account", { exact: true });
+      const accessError = historyView.getByRole("alert").filter({ hasText: "Your session no longer has access." });
+      await cachedExpense.waitFor();
+      denied = true;
+      await account.selectOption(bank.id);
+      await accessError.waitFor();
+
+      try {
+        const request = page.waitForRequest((request) => new URL(request.url()).pathname.endsWith(`/${brokerage.id}/transactions`));
+        await account.selectOption(brokerage.id);
+        await request;
+        assert.equal(await cachedExpense.count(), 0);
+        assert.equal(await historyView.getByRole("table").count(), 0);
+        await historyView.getByRole("status").filter({ hasText: "Loading transactions" }).waitFor();
+      } finally {
+        brokerageResponse.resolve();
+      }
+      await accessError.waitFor();
     });
   }
 });

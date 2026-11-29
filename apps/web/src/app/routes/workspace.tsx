@@ -167,7 +167,8 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
           </div>
         )
       ) : transactionsMatch ? (
-        <Transactions accountId={transactionsMatch.search.account} accounts={ownedAccounts} token={token} queryKey={queryKey} />
+        <Transactions accountId={transactionsMatch.search.account} accounts={ownedAccounts} token={token}
+          queryKey={queryKey} refreshAccounts={accounts.refetch} />
       ) : (
         <Overview
           summary={accounts.data.summary}
