@@ -784,6 +784,99 @@ test("keeps transaction corrections and deletion retryable after validation and 
   await empty.waitFor();
 });
 
+test("explains a correction that disappeared during save and allows leaving history", async (t) => {
+  const [bank] = historyAccounts;
+  const transaction = {
+    id: "50000000-0000-4000-8000-000000000029", accountId: bank.id, type: "expense",
+    category: "Food", amount: "12.34", date: "2026-06-02", description: null,
+  };
+  let removed = false;
+  const page = await openWorkspace(t, {
+    path: "/accounts",
+    accounts: historyAccounts,
+    readHistory: (route) => route.fulfill({ json: {
+      transactions: removed ? [] : [transaction], transfers: [],
+    } }),
+    write: (route) => {
+      assert.equal(route.request().method(), "PATCH");
+      removed = true;
+      return route.fulfill({ status: 404, json: { status: "not_found" } });
+    },
+  });
+  await page.getByRole("link", { name: `View history for ${bank.name}` }).click();
+  const historyView = page.getByRole("region", { name: "Transaction history" });
+  await historyView.getByRole("button", { name: /^Edit Food transaction/ }).click();
+  const draft = historyView.getByRole("region", { name: "Edit transaction" });
+  await draft.getByLabel("Amount (SGD)").fill("25.75");
+  await draft.getByRole("button", { name: "Save transaction" }).click();
+  await historyView.getByRole("alert").filter({ hasText: "This transaction is no longer in this history." }).waitFor({ timeout: 5000 });
+  await draft.waitFor({ state: "hidden" });
+  await page.evaluate(() => history.back());
+  await page.getByRole("heading", { name: "Accounts", exact: true }).waitFor();
+});
+
+test("protects a correction draft when history controls would close it", async (t) => {
+  const [bank] = historyAccounts;
+  const lunch = {
+    id: "50000000-0000-4000-8000-000000000030", accountId: bank.id, type: "expense",
+    category: "Food", amount: "12.34", date: "2026-06-02", description: null,
+  };
+  const train = {
+    ...lunch, id: "50000000-0000-4000-8000-000000000031", category: "Transport",
+    amount: "5.00",
+  };
+  const page = await openWorkspace(t, {
+    path: `/transactions?account=${bank.id}`,
+    accounts: [bank],
+    readHistory: (route) => route.fulfill({ json: {
+      transactions: [lunch, train], transfers: [],
+    } }),
+  });
+  const historyView = page.getByRole("region", { name: "Transaction history" });
+  const type = historyView.getByLabel("Filter by type");
+  const apply = historyView.getByRole("button", { name: "Apply filters" });
+  const clear = historyView.getByRole("button", { name: "Clear filters" });
+  const editLunch = historyView.getByRole("button", { name: /^Edit Food transaction/ });
+  const editTrain = historyView.getByRole("button", { name: /^Edit Transport transaction/ });
+  const draft = historyView.getByRole("region", { name: "Edit transaction" });
+  const amount = draft.getByLabel("Amount (SGD)");
+  const cancel = draft.getByRole("button", { name: "Cancel" });
+  const dialog = page.getByRole("dialog", { name: "Discard unsaved changes?" });
+  const keep = dialog.getByRole("button", { name: "Keep editing" });
+  const discard = dialog.getByRole("button", { name: "Discard changes" });
+
+  await editLunch.press("Enter");
+  await amount.fill("25.75");
+  await type.selectOption("expense");
+  await apply.press("Enter");
+  await keep.and(page.locator(":focus")).press("Enter", { timeout: 5000 });
+  await apply.and(page.locator(":focus")).waitFor();
+  assert.equal(await amount.inputValue(), "25.75");
+  assert.equal(await clear.count(), 0);
+
+  await apply.press("Enter");
+  await discard.press("Enter");
+  await clear.waitFor();
+  await draft.waitFor({ state: "hidden" });
+  await editLunch.press("Enter");
+  await amount.fill("25.75");
+
+  await clear.press("Enter");
+  await keep.press("Enter");
+  assert.equal(await type.inputValue(), "expense");
+  assert.equal(await amount.inputValue(), "25.75");
+
+  await cancel.press("Enter");
+  await keep.press("Enter");
+  assert.equal(await amount.inputValue(), "25.75");
+
+  await editTrain.press("Enter");
+  await discard.press("Enter");
+  assert.equal(await amount.inputValue(), "5.00");
+  await cancel.press("Enter");
+  await editTrain.and(page.locator(":focus")).waitFor();
+});
+
 test("keeps a correction draft when cancelling an account switch and discards it on confirmation", async (t) => {
   const [bank, brokerage] = historyAccounts;
   const transaction = {

@@ -28,7 +28,10 @@ function isUnavailableHistory(error: unknown) {
   return error instanceof TransactionApiError && error.status === 404;
 }
 
-export function AccountActivityHistory({ account, accounts, headingId, headingRef: heading, token, queryKey, onCorrectionStatusChange }: {
+export function AccountActivityHistory({
+  account, accounts, headingId, headingRef: heading, token, queryKey,
+  onCorrectionStatusChange, onRequestHistoryAction, correctionSaving,
+}: {
   account: LabeledAccount;
   accounts: LabeledAccount[];
   headingId: string;
@@ -36,6 +39,8 @@ export function AccountActivityHistory({ account, accounts, headingId, headingRe
   token: string;
   queryKey: readonly string[];
   onCorrectionStatusChange: (dirty: boolean, saving: boolean) => void;
+  onRequestHistoryAction: (action: () => void) => void;
+  correctionSaving: boolean;
 }) {
   const [filters, setFilters] = useState<TransactionHistoryQuery>({});
   const [editor, setEditor] = useState<HistoryEditor>();
@@ -50,7 +55,7 @@ export function AccountActivityHistory({ account, accounts, headingId, headingRe
     resolver: zodResolver(historyFilterForm),
   });
   const [type, from, to] = watch(["type", "from", "to"]);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ message: string; error?: true }>();
   const [deleting, setDeleting] = useState<Transaction | TransferHistoryEntry>();
   const deleteDialog = useRef<HTMLDialogElement>(null);
   const deleteTitle = useId();
@@ -63,7 +68,7 @@ export function AccountActivityHistory({ account, accounts, headingId, headingRe
     onSuccess: async (_data, entry) => {
       await queryClient.invalidateQueries({ queryKey });
       deleteDialog.current?.close();
-      setNotice("direction" in entry ? "Transfer deleted." : "Transaction deleted.");
+      setNotice({ message: "direction" in entry ? "Transfer deleted." : "Transaction deleted." });
       heading.current?.focus();
     },
     onError: async (error) => {
@@ -90,6 +95,15 @@ export function AccountActivityHistory({ account, accounts, headingId, headingRe
   const accessDenied = isAccessError(history.error);
   const unavailable = isUnavailableHistory(history.error);
   const historyBlocked = accessDenied || unavailable;
+  const editedEntries = editor?.kind === "transfer" ? history.data?.transfers : history.data?.transactions;
+  const editorMissing = Boolean(editor && history.isSuccess && !editedEntries?.some(({ id }) => id === editor.id));
+  useEffect(() => {
+    if (!editor || !editorMissing) return;
+    changeEditor();
+    setNotice({ message: `This ${editor.kind} is no longer in this history.`, error: true });
+    heading.current?.focus();
+  }, [changeEditor, editor, editorMissing, heading]);
+
   useEffect(() => {
     const dialog = deleteDialog.current;
     if (historyBlocked) {
@@ -106,7 +120,7 @@ export function AccountActivityHistory({ account, accounts, headingId, headingRe
 
   function applyFilters(filters: TransactionHistoryQuery) {
     changeEditor();
-    setNotice("");
+    setNotice(undefined);
     setFilters(filters);
   }
 
@@ -131,11 +145,11 @@ export function AccountActivityHistory({ account, accounts, headingId, headingRe
     }
     if ("accountId" in saved) {
       const destination = accounts.find(({ id }) => id === saved.accountId);
-      setNotice(destination && destination.id !== account.id
+      setNotice({ message: destination && destination.id !== account.id
         ? `Transaction moved to ${destination.label}.`
-        : "Transaction updated.");
+        : "Transaction updated." });
     } else {
-      setNotice("Transfer updated.");
+      setNotice({ message: "Transfer updated." });
     }
     heading.current?.focus();
   }
@@ -143,7 +157,8 @@ export function AccountActivityHistory({ account, accounts, headingId, headingRe
   return (
     <section aria-labelledby={headingId} className="min-w-0 rounded-xl border border-line bg-surface p-5">
       <h3 ref={heading} tabIndex={-1} className="text-base font-semibold [overflow-wrap:anywhere]">{account.label}</h3>
-      <form className="mt-4 grid gap-3" aria-label="Filter transaction history" onSubmit={handleSubmit(applyFilters)} noValidate>
+      <form className="mt-4 grid gap-3" aria-label="Filter transaction history"
+        onSubmit={handleSubmit((nextFilters) => onRequestHistoryAction(() => applyFilters(nextFilters)))} noValidate>
         <div className="grid gap-3 min-[390px]:grid-cols-2 lg:grid-cols-4">
           <FormField label="Filter by type" error={errors.type?.message}>
             {(attributes) => (
@@ -176,13 +191,13 @@ export function AccountActivityHistory({ account, accounts, headingId, headingRe
           </FormField>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button ref={applyButton} variant="outline" type="submit">Apply filters</Button>
+          <Button ref={applyButton} variant="outline" type="submit" disabled={correctionSaving}>Apply filters</Button>
           {Object.keys(filters).length > 0 && (
-            <Button variant="outline" onClick={() => {
+            <Button variant="outline" disabled={correctionSaving} onClick={() => onRequestHistoryAction(() => {
               reset(emptyFilters);
               applyFilters({});
               applyButton.current?.focus();
-            }}>Clear filters</Button>
+            })}>Clear filters</Button>
           )}
         </div>
       </form>
@@ -203,7 +218,8 @@ export function AccountActivityHistory({ account, accounts, headingId, headingRe
             }}>Try again</Button>}
         </div>
       )}
-      {!historyBlocked && notice && <p role="status" className="mt-4 text-sm text-positive">{notice}</p>}
+      {!historyBlocked && notice && <p role={notice.error ? "alert" : "status"}
+        className={`mt-4 text-sm ${notice.error ? "text-danger" : "text-positive"}`}>{notice.message}</p>}
       {entries?.length === 0 && (
         <p className="mt-4 border-t border-line pt-4 text-sm text-muted">
           {Object.keys(filters).length ? "No transactions match these filters." : "No transactions recorded for this account."}
@@ -256,17 +272,20 @@ export function AccountActivityHistory({ account, accounts, headingId, headingRe
                         <div className="flex flex-wrap items-center gap-2">
                           <Button variant="outline" id={`edit-${kind}-${entry.id}`}
                             aria-label={`Edit ${editLabel} on ${dateLabel}`} aria-expanded={editing}
+                            disabled={correctionSaving}
                             onClick={() => {
                               if (editing) return;
-                              setNotice("");
-                              changeEditor({ kind, id: entry.id });
+                              onRequestHistoryAction(() => {
+                                setNotice(undefined);
+                                changeEditor({ kind, id: entry.id });
+                              });
                             }}
                           >Edit</Button>
                           <Button variant="outline" disabled={editing}
                             aria-label={`Delete ${editLabel} on ${dateLabel}`}
                             onClick={() => {
                               removal.reset();
-                              setNotice("");
+                              setNotice(undefined);
                               setDeleting(entry);
                             }}
                           >Delete</Button>
@@ -278,11 +297,11 @@ export function AccountActivityHistory({ account, accounts, headingId, headingRe
                         <td role="cell" colSpan={4}>
                           {isTransfer
                             ? <TransferForm accounts={accounts} token={token} queryKey={queryKey}
-                              transfer={entry} onCancel={() => finishEditing(editor)}
+                              transfer={entry} onCancel={() => onRequestHistoryAction(() => finishEditing(editor))}
                               onStatusChange={onCorrectionStatusChange}
                               onCorrected={(saved) => finishEditing(editor, saved)} />
                             : <TransactionForm accounts={accounts} token={token} queryKey={queryKey}
-                              transaction={entry} onCancel={() => finishEditing(editor)}
+                              transaction={entry} onCancel={() => onRequestHistoryAction(() => finishEditing(editor))}
                               onStatusChange={onCorrectionStatusChange}
                               onCorrected={(saved) => finishEditing(editor, saved)} />}
                         </td>

@@ -26,6 +26,7 @@ export function Transactions({
   const discardDescription = useId();
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [pendingHistoryAction, setPendingHistoryAction] = useState<(() => void)>();
   const soleAccountId = accounts.length === 1 ? accounts[0].id : undefined;
   const defaultAccount =
     accountId === undefined && accounts.length === 1 ? accounts[0] : undefined;
@@ -44,28 +45,41 @@ export function Transactions({
   const updateCorrectionStatus = useCallback((hasEdits: boolean, inProgress: boolean) => {
     setDirty(hasEdits);
     setSaving(inProgress);
+    if (!hasEdits && !inProgress) setPendingHistoryAction(undefined);
   }, []);
 
-  useLayoutEffect(() => {
-    if (blocker.status !== 'blocked') return;
-    if (saving) {
-      blocker.reset();
-      return;
+  function requestHistoryAction(action: () => void) {
+    if (saving) return;
+    if (dirty) {
+      setPendingHistoryAction(() => action);
+    } else {
+      action();
     }
+  }
+
+  useLayoutEffect(() => {
+    if (blocker.status === 'blocked' && saving) blocker.reset();
+  }, [blocker, saving]);
+
+  const confirmDiscard = !saving && (blocker.status === 'blocked' || pendingHistoryAction !== undefined);
+  useLayoutEffect(() => {
+    if (!confirmDiscard) return;
     const dialog = discardDialog.current;
     dialog?.showModal();
     return () => dialog?.close();
-  }, [blocker, saving]);
+  }, [confirmDiscard]);
 
   function keepEditing() {
     discardDialog.current?.close();
+    setPendingHistoryAction(undefined);
     blocker.reset?.();
   }
 
   function discardChanges() {
     discardDialog.current?.close();
     updateCorrectionStatus(false, false);
-    blocker.proceed?.();
+    if (blocker.status === 'blocked') blocker.proceed();
+    else pendingHistoryAction?.();
   }
 
   useEffect(() => {
@@ -146,10 +160,12 @@ export function Transactions({
             token={token}
             queryKey={queryKey}
             onCorrectionStatusChange={updateCorrectionStatus}
+            onRequestHistoryAction={requestHistoryAction}
+            correctionSaving={saving}
           />
         )}
       </div>
-      {blocker.status === 'blocked' && !saving && (
+      {confirmDiscard && (
         <dialog
           ref={discardDialog}
           className='ui-dialog'
