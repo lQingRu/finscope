@@ -3,7 +3,7 @@ import type { Transaction, TransactionHistoryQuery } from "@finscope/contracts/t
 import type { Transfer, TransferHistoryEntry } from "@finscope/contracts/transfers";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import type { LabeledAccount } from "../../financial-accounts/account-labels";
@@ -14,6 +14,7 @@ import { FormField } from "../../../shared/ui/form-field";
 import { ActivityFundingError, deleteActivity, listTransactions, TransactionApiError } from "../api/activity-api";
 import { TransactionForm } from "./transaction-form";
 import { TransferForm } from "./transfer-form";
+import "./account-activity-history.css";
 
 const emptyFilters = { type: "", category: "", from: "", to: "" };
 const historyFilterForm = z.preprocess(
@@ -22,9 +23,10 @@ const historyFilterForm = z.preprocess(
 );
 type HistoryEditor = { kind: "transaction" | "transfer"; id: string };
 
-export function AccountActivityHistory({ account, accounts, token, queryKey }: {
+export function AccountActivityHistory({ account, accounts, headingId, token, queryKey }: {
   account: LabeledAccount;
   accounts: LabeledAccount[];
+  headingId: string;
   token: string;
   queryKey: readonly string[];
 }) {
@@ -41,8 +43,8 @@ export function AccountActivityHistory({ account, accounts, token, queryKey }: {
   const deleteDialog = useRef<HTMLDialogElement>(null);
   const deleteTitle = useId();
   const deleteDescription = useId();
-  const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
+  const applyButton = useRef<HTMLButtonElement>(null);
   const queryClient = useQueryClient();
   const removal = useMutation({
     mutationFn: (entry: Transaction | TransferHistoryEntry) =>
@@ -112,10 +114,9 @@ export function AccountActivityHistory({ account, accounts, token, queryKey }: {
 
   return (
     <section aria-labelledby={headingId} className="min-w-0 rounded-xl border border-line bg-surface p-5">
-      <h2 id={headingId} ref={heading} tabIndex={-1} className="text-lg font-semibold">Transaction history</h2>
-      <p className="mt-1 break-words text-sm text-muted">{account.label}</p>
+      <h3 ref={heading} tabIndex={-1} className="text-base font-semibold [overflow-wrap:anywhere]">{account.label}</h3>
       <form className="mt-4 grid gap-3" aria-label="Filter transaction history" onSubmit={handleSubmit(applyFilters)} noValidate>
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 min-[390px]:grid-cols-2 lg:grid-cols-4">
           <FormField label="Filter by type" error={errors.type?.message}>
             {(attributes) => (
               <select {...attributes} {...register("type", {
@@ -147,11 +148,12 @@ export function AccountActivityHistory({ account, accounts, token, queryKey }: {
           </FormField>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" type="submit">Apply filters</Button>
+          <Button ref={applyButton} variant="outline" type="submit">Apply filters</Button>
           {Object.keys(filters).length > 0 && (
             <Button variant="outline" onClick={() => {
               reset(emptyFilters);
               applyFilters({});
+              applyButton.current?.focus();
             }}>Clear filters</Button>
           )}
         </div>
@@ -167,7 +169,10 @@ export function AccountActivityHistory({ account, accounts, token, queryKey }: {
                 : "FinScope couldn’t load the transaction history."}
           </p>
           {!isAccessError(history.error) && !(history.error instanceof TransactionApiError && history.error.status === 404)
-            && <Button variant="outline" className="mt-3" onClick={() => void history.refetch()}>Try again</Button>}
+            && <Button variant="outline" className="mt-3" onClick={() => {
+              heading.current?.focus();
+              void history.refetch();
+            }}>Try again</Button>}
         </div>
       )}
       {notice && <p role="status" className="mt-4 text-sm text-positive">{notice}</p>}
@@ -177,69 +182,88 @@ export function AccountActivityHistory({ account, accounts, token, queryKey }: {
         </p>
       )}
       {entries && entries.length > 0 && (
-        <ul className="mt-4 divide-y divide-line border-t border-line">
-          {entries.map((entry) => {
-            const isTransfer = "direction" in entry;
-            const kind = isTransfer ? "transfer" : "transaction";
-            const editing = editor?.kind === kind && editor.id === entry.id;
-            const credit = isTransfer ? entry.direction === "incoming" : entry.type === "income";
-            const description = !isTransfer && entry.description;
-            let label: string;
-            let typeLabel: string;
-            if (isTransfer) {
-              const otherAccountId = credit ? entry.sourceAccountId : entry.destinationAccountId;
-              const otherAccount = accounts.find(({ id }) => id === otherAccountId);
-              label = otherAccount ? `Transfer ${credit ? "from" : "to"} ${otherAccount.label}` : "Cash transfer";
-              typeLabel = credit ? "Incoming transfer" : "Outgoing transfer";
-            } else {
-              label = entry.category;
-              typeLabel = credit ? "Income" : "Expense";
-            }
-            const editLabel = isTransfer ? typeLabel.toLowerCase() : `${entry.category} transaction`;
-            return (
-              <li key={`${kind}-${entry.id}`} className="py-4 last:pb-0">
-                <div className="grid items-start gap-x-4 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto]">
-                  <div className="min-w-0">
-                    <p className="font-semibold break-words">{label}</p>
-                    <p className="mt-1 text-sm text-muted">
-                      <time dateTime={entry.date}>{formatDate(entry.date)}</time> · {typeLabel}
-                    </p>
-                    {description && <p className="mt-2 whitespace-pre-wrap break-words text-sm">{description}</p>}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                    <span className={`font-semibold tabular-nums ${credit ? "text-positive" : "text-danger"}`}>
-                      {credit ? "+" : "−"}{formatSgd(entry.amount)}
-                    </span>
-                    <Button variant="outline" id={`edit-${kind}-${entry.id}`}
-                      aria-label={`Edit ${editLabel} on ${formatDate(entry.date)}`} aria-expanded={editing}
-                      onClick={() => {
-                        if (editing) return;
-                        setNotice("");
-                        changeEditor({ kind, id: entry.id });
-                      }}
-                    >Edit</Button>
-                    <Button variant="outline" disabled={editing}
-                      aria-label={`Delete ${editLabel} on ${formatDate(entry.date)}`}
-                      onClick={() => {
-                        removal.reset();
-                        setNotice("");
-                        setDeleting(entry);
-                      }}
-                    >Delete</Button>
-                  </div>
-                </div>
-                {editing && (isTransfer
-                  ? <TransferForm accounts={accounts} token={token} queryKey={queryKey}
-                    transfer={entry} onCancel={() => finishEditing(editor)}
-                    onCorrected={(saved) => finishEditing(editor, saved)} />
-                  : <TransactionForm accounts={accounts} token={token} queryKey={queryKey}
-                    transaction={entry} onCancel={() => finishEditing(editor)}
-                    onCorrected={(saved) => finishEditing(editor, saved)} />
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        <div className="history-table-container mt-5 rounded-lg border border-line">
+          <table role="table" aria-labelledby={headingId} className="ui-table history-table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th scope="col" role="columnheader" className="history-date">Date</th>
+                <th scope="col" role="columnheader">Activity</th>
+                <th scope="col" role="columnheader" className="history-amount">Amount</th>
+                <th scope="col" role="columnheader" className="history-actions">Actions</th>
+              </tr>
+            </thead>
+            <tbody role="rowgroup">
+              {entries.map((entry) => {
+                const isTransfer = "direction" in entry;
+                const kind = isTransfer ? "transfer" : "transaction";
+                const editing = editor?.kind === kind && editor.id === entry.id;
+                const credit = isTransfer ? entry.direction === "incoming" : entry.type === "income";
+                const description = !isTransfer && entry.description;
+                let label: string;
+                let typeLabel: string;
+                if (isTransfer) {
+                  const otherAccountId = credit ? entry.sourceAccountId : entry.destinationAccountId;
+                  const otherAccount = accounts.find(({ id }) => id === otherAccountId);
+                  label = otherAccount ? `Transfer ${credit ? "from" : "to"} ${otherAccount.label}` : "Cash transfer";
+                  typeLabel = credit ? "Incoming transfer" : "Outgoing transfer";
+                } else {
+                  label = entry.category;
+                  typeLabel = credit ? "Income" : "Expense";
+                }
+                const editLabel = isTransfer ? typeLabel.toLowerCase() : `${entry.category} transaction`;
+                const dateLabel = formatDate(entry.date);
+                return (
+                  <Fragment key={`${kind}-${entry.id}`}>
+                    <tr role="row">
+                      <td role="cell" className="text-muted"><time dateTime={entry.date}>{dateLabel}</time></td>
+                      <td role="cell">
+                        <p className="font-semibold">{label}</p>
+                        <p className="text-sm text-muted">{typeLabel}</p>
+                        {description && <p className="mt-1 whitespace-pre-wrap text-sm">{description}</p>}
+                      </td>
+                      <td role="cell" className={`history-amount font-semibold tabular-nums ${credit ? "text-positive" : "text-danger"}`}>
+                        {credit ? "+" : "−"}{formatSgd(entry.amount)}
+                      </td>
+                      <td role="cell">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button variant="outline" id={`edit-${kind}-${entry.id}`}
+                            aria-label={`Edit ${editLabel} on ${dateLabel}`} aria-expanded={editing}
+                            onClick={() => {
+                              if (editing) return;
+                              setNotice("");
+                              changeEditor({ kind, id: entry.id });
+                            }}
+                          >Edit</Button>
+                          <Button variant="outline" disabled={editing}
+                            aria-label={`Delete ${editLabel} on ${dateLabel}`}
+                            onClick={() => {
+                              removal.reset();
+                              setNotice("");
+                              setDeleting(entry);
+                            }}
+                          >Delete</Button>
+                        </div>
+                      </td>
+                    </tr>
+                    {editing && (
+                      <tr role="row">
+                        <td role="cell" colSpan={4}>
+                          {isTransfer
+                            ? <TransferForm accounts={accounts} token={token} queryKey={queryKey}
+                              transfer={entry} onCancel={() => finishEditing(editor)}
+                              onCorrected={(saved) => finishEditing(editor, saved)} />
+                            : <TransactionForm accounts={accounts} token={token} queryKey={queryKey}
+                              transaction={entry} onCancel={() => finishEditing(editor)}
+                              onCorrected={(saved) => finishEditing(editor, saved)} />}
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
       <dialog ref={deleteDialog} aria-labelledby={deleteTitle} aria-describedby={deleting ? deleteDescription : undefined}
         className="ui-dialog"

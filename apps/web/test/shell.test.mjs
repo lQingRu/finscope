@@ -300,19 +300,25 @@ test("selects accounts from Transactions navigation and restores the previous ac
   const page = await openWorkspace(t, { accounts: historyAccounts });
   const navigation = page.getByRole("navigation", { name: "Primary navigation" });
   const transactions = navigation.getByRole("link", { name: "Transactions" });
+  const heading = page.getByRole("heading", { name: "Transaction history", exact: true, level: 2 });
   const selector = page.getByLabel("Financial account", { exact: true });
   const history = page.getByRole("region", { name: "Transaction history" });
 
   await transactions.press("Enter");
   await page.waitForURL("**/transactions");
+  await heading.waitFor();
   await selector.waitFor();
+  const titlePosition = await heading.boundingBox();
+  const selectorPosition = await selector.boundingBox();
+  assert.ok(titlePosition && selectorPosition && titlePosition.y + titlePosition.height < selectorPosition.y);
   assert.equal(await transactions.getAttribute("aria-current"), "page");
   assert.equal(await selector.inputValue(), "");
   assert.equal(await history.count(), 0);
 
   await selector.selectOption(bank.id);
   await page.waitForURL(`**/transactions?account=${bank.id}`);
-  await history.getByText(bank.name, { exact: true }).waitFor();
+  await history.getByRole("heading", { name: bank.name, exact: true, level: 3 }).waitFor();
+  assert.equal(await heading.count(), 1);
   await selector.selectOption(brokerage.id);
   await page.waitForURL(`**/transactions?account=${brokerage.id}`);
   await history.getByText(brokerage.name, { exact: true }).waitFor();
@@ -358,6 +364,7 @@ test("offers to open a financial account when Transactions has no eligible accou
     return { backgroundColor, color, minHeight, borderRadius };
   };
 
+  await page.getByRole("heading", { name: "Transaction history", level: 2 }).waitFor();
   await page.getByText("No financial accounts yet. Open an account to see its transaction history.").waitFor();
   assert.equal(await page.getByRole("region", { name: "Transaction history" }).count(), 0);
   const transactionsStyle = await action.evaluate(readButtonStyle);
@@ -411,6 +418,143 @@ test("requires sign-in to open a Transactions URL", async (t) => {
   });
   await page.getByRole("heading", { name: "Sign in to FinScope" }).waitFor();
   assert.equal(await page.getByRole("region", { name: "Transaction history" }).count(), 0);
+});
+
+test("shows exact transaction and transfer amounts in a responsive history table", async (t) => {
+  const [bank, brokerage] = historyAccounts;
+  const longName = "Brokerage" + "LongAccountName".repeat(6);
+  const page = await openWorkspace(t, {
+    path: `/transactions?account=${bank.id}`,
+    accounts: [bank, { ...brokerage, name: longName }],
+    readHistory: (route) => route.fulfill({ json: {
+      transactions: [{
+        id: "50000000-0000-4000-8000-000000000021", accountId: bank.id, type: "expense",
+        category: "Food", amount: "999999999999.99", date: "2026-06-02", description: "Restaurant",
+      }],
+      transfers: [{
+        id: "50000000-0000-4000-8000-000000000022", sourceAccountId: brokerage.id,
+        destinationAccountId: bank.id, amount: "50.25", date: "2026-06-03", direction: "incoming",
+      }],
+    } }),
+  });
+  const table = page.getByRole("table", { name: "Transaction history" });
+  const headers = table.getByRole("columnheader");
+  const transfer = table.getByRole("row").filter({ hasText: longName });
+  const expense = table.getByRole("row").filter({ hasText: "Restaurant" });
+
+  await table.waitFor();
+  assert.deepEqual(await headers.allTextContents(), ["Date", "Activity", "Amount", "Actions"]);
+  await transfer.getByRole("cell", { name: "3 Jun 2026", exact: true }).waitFor();
+  await transfer.getByRole("cell", { name: "+SGD 50.25", exact: true }).waitFor();
+  await expense.getByRole("cell", { name: "−SGD 999,999,999,999.99", exact: true }).waitFor();
+  assert.deepEqual(await table.locator("tbody time").allTextContents(), ["3 Jun 2026", "2 Jun 2026"]);
+
+  for (const width of [1440, 820, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    const date = await expense.getByRole("cell", { name: "2 Jun 2026", exact: true }).boundingBox();
+    const amountCell = expense.getByRole("cell", { name: "−SGD 999,999,999,999.99", exact: true });
+    const amount = await amountCell.boundingBox();
+    assert.ok(date && amount);
+    if (width === 1440) assert.equal(date.y, amount.y);
+    if (width === 320) assert.ok(amount.y > date.y);
+    const amountLines = await amountCell.evaluate((cell) => {
+      const range = document.createRange();
+      range.selectNodeContents(cell);
+      return new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size;
+    });
+    assert.equal(amountLines, 1, `Keep the full amount on one line at ${width}px`);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+  }
+
+  const edit = expense.getByRole("button", { name: /^Edit Food transaction/ });
+  const remove = expense.getByRole("button", { name: /^Delete Food transaction/ });
+  await edit.press("Enter");
+  const editor = table.getByRole("region", { name: "Edit transaction" });
+  await editor.waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+  await editor.getByRole("button", { name: "Cancel" }).press("Enter");
+  await edit.and(page.locator(":focus")).waitFor();
+  await page.keyboard.press("Tab");
+  await remove.and(page.locator(":focus")).waitFor();
+  await page.keyboard.press("Enter");
+  const confirmation = page.getByRole("dialog", { name: "Delete transaction?" });
+  await confirmation.waitFor();
+  await page.keyboard.press("Escape");
+  await confirmation.waitFor({ state: "hidden" });
+  await remove.and(page.locator(":focus")).waitFor();
+});
+
+test("applies type, category and date filters and restores keyboard focus when cleared", async (t) => {
+  const [bank] = historyAccounts;
+  const transaction = {
+    id: "50000000-0000-4000-8000-000000000023", accountId: bank.id, type: "expense",
+    category: "Food", amount: "12.34", date: "2026-06-02", description: "Lunch",
+  };
+  const page = await openWorkspace(t, {
+    viewport: { width: 390, height: 844 },
+    path: `/transactions?account=${bank.id}`,
+    accounts: [bank],
+    readHistory: (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      const excludesLunch = query.get("type") === "expense" && query.get("category") === "Food"
+        && query.get("from") === "2026-06-10" && query.get("to") === "2026-06-11";
+      return route.fulfill({ json: { transactions: excludesLunch ? [] : [transaction], transfers: [] } });
+    },
+  });
+  const form = page.getByRole("form", { name: "Filter transaction history" });
+  const type = form.getByLabel("Filter by type");
+  const category = form.getByLabel("Filter by category");
+  const from = form.getByLabel("History start date");
+  const to = form.getByLabel("History end date");
+  const apply = form.getByRole("button", { name: "Apply filters" });
+  const lunch = page.getByRole("table", { name: "Transaction history" }).getByText("Lunch");
+
+  await lunch.waitFor();
+  await type.selectOption("expense");
+  await category.selectOption("Food");
+  await from.fill("2026-06-10");
+  await to.fill("2026-06-11");
+  await apply.press("Enter");
+  await page.getByText("No transactions match these filters.").waitFor();
+  assert.equal(await lunch.count(), 0);
+
+  await form.getByRole("button", { name: "Clear filters" }).press("Enter");
+  await apply.and(page.locator(":focus")).waitFor();
+  await lunch.waitFor();
+  assert.deepEqual(await Promise.all([type.inputValue(), category.inputValue(), from.inputValue(), to.inputValue()]), ["", "", "", ""]);
+});
+
+test("distinguishes a failed history request, retry loading, and an empty history", async (t) => {
+  const [bank] = historyAccounts;
+  const retryResponse = Promise.withResolvers();
+  let historyUnavailable = true;
+  const page = await openWorkspace(t, {
+    path: `/transactions?account=${bank.id}`,
+    accounts: [bank],
+    readHistory: async (route) => {
+      if (historyUnavailable) return route.fulfill({ status: 503, json: {} });
+      await retryResponse.promise;
+      return route.fulfill({ json: { transactions: [], transfers: [] } });
+    },
+  });
+  const history = page.getByRole("region", { name: "Transaction history" });
+  const heading = history.getByRole("heading", { name: bank.name, exact: true, level: 3 });
+  const error = history.getByRole("alert").filter({ hasText: "FinScope couldn’t load the transaction history." });
+  const empty = history.getByText("No transactions recorded for this account.");
+
+  try {
+    await error.waitFor();
+    assert.equal(await empty.count(), 0);
+    historyUnavailable = false;
+    await history.getByRole("button", { name: "Try again" }).press("Enter");
+    await history.getByRole("status").filter({ hasText: "Loading transactions" }).waitFor();
+    await heading.and(page.locator(":focus")).waitFor();
+    assert.equal(await error.count(), 0);
+  } finally {
+    retryResponse.resolve();
+  }
+  await empty.waitFor();
+  assert.equal(await history.getByText("No transactions match these filters.").count(), 0);
 });
 
 test("shows the Google sign-in screen to a signed-out visitor", async (t) => {
