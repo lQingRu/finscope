@@ -3,6 +3,7 @@ import type { Session } from "@supabase/supabase-js";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useMatch, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { activityHistoryQueryKey, discardHistoryCache } from "../../features/cash-activity/api/history-cache";
 import { labelFinancialAccounts } from "../../features/financial-accounts/account-labels";
 import { listAccounts } from "../../features/financial-accounts/api/account-api";
 import { AccountForm, AccountList } from "../../features/financial-accounts/components/accounts";
@@ -51,6 +52,7 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
         return await listAccounts(session.access_token, reportingPeriod, signal);
       } catch (error) {
         if (isAccessError(error)) {
+          discardHistoryCache(queryClient, activityHistoryQueryKey(queryKey));
           queryClient.setQueryData(requestKey, (cached) => cached === undefined ? undefined : null);
         }
         throw error;

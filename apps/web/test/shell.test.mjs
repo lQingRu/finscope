@@ -700,6 +700,43 @@ test("requires fresh history for a previously viewed account after workspace acc
   }
 });
 
+test("requires fresh history after the workspace Accounts request denies access", async (t) => {
+  const [bank] = historyAccounts;
+  const transaction = {
+    id: "50000000-0000-4000-8000-000000000037", accountId: bank.id, type: "expense",
+    category: "Food", amount: "12.34", date: "2026-06-02", description: null,
+  };
+  let accountsStatus = 200;
+  let recovering = false;
+  const releaseHistory = Promise.withResolvers();
+  const page = await openWorkspace(t, {
+    path: `/transactions?account=${bank.id}`,
+    accounts: [bank],
+    accountsStatus: () => accountsStatus,
+    readHistory: async (route) => {
+      const amount = recovering ? await releaseHistory.promise : transaction.amount;
+      return route.fulfill({ json: { transactions: [{ ...transaction, amount }], transfers: [] } });
+    },
+  });
+  const historyView = page.getByRole("region", { name: "Transaction history" });
+  const rows = historyView.getByRole("table");
+  await rows.getByText("−SGD 12.34", { exact: true }).waitFor();
+  try {
+    recovering = true;
+    accountsStatus = 403;
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await page.getByRole("heading", { name: "Access restricted" }).waitFor();
+
+    accountsStatus = 200;
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await historyView.waitFor();
+    assert.equal(await rows.count(), 0);
+  } finally {
+    releaseHistory.resolve("34.56");
+  }
+  await rows.getByText("−SGD 34.56", { exact: true }).waitFor();
+});
+
 test("keeps denied history hidden after a failed retry until a fresh read succeeds", async (t) => {
   const [bank] = historyAccounts;
   const transaction = {
@@ -742,6 +779,66 @@ test("keeps denied history hidden after a failed retry until a fresh read succee
       await rows.getByText("−SGD 34.56", { exact: true }).waitFor();
       assert.equal(await rows.getByText("−SGD 12.34", { exact: true }).count(), 0);
     });
+  }
+});
+
+test("requires fresh history after a correction or deletion is denied", async (t) => {
+  const [bank, brokerage] = historyAccounts;
+  const id = "50000000-0000-4000-8000-000000000038";
+  for (const kind of ["transaction", "transfer"]) {
+    for (const method of ["PATCH", "DELETE"]) {
+      await t.test(`${method} ${kind}`, async (t) => {
+        const transfer = kind === "transfer";
+        let historyUnavailable = false;
+        let amount = "12.34";
+        const page = await openWorkspace(t, {
+          path: `/transactions?account=${bank.id}`,
+          accounts: historyAccounts,
+          readHistory: (route) => {
+            if (historyUnavailable) return route.fulfill({ status: 503, json: {} });
+            return route.fulfill({ json: {
+              transactions: transfer ? [] : [{
+                id, accountId: bank.id, type: "expense", category: "Food", amount,
+                date: "2026-06-02", description: null,
+              }],
+              transfers: transfer ? [{
+                id, sourceAccountId: bank.id, destinationAccountId: brokerage.id, amount,
+                date: "2026-06-02", direction: "outgoing",
+              }] : [],
+            } });
+          },
+          write: (route) => {
+            assert.equal(route.request().method(), method);
+            assert.equal(new URL(route.request().url()).pathname, `/${kind}s/${id}`);
+            historyUnavailable = true;
+            return route.fulfill({ status: method === "PATCH" ? 401 : 403, json: {} });
+          },
+        });
+        const historyView = page.getByRole("region", { name: "Transaction history" });
+        const oldAmount = page.getByText("−SGD 12.34", { exact: true });
+        await oldAmount.waitFor();
+        if (method === "PATCH") {
+          await historyView.getByRole("button", { name: /^Edit / }).press("Enter");
+          const editor = historyView.getByRole("region", { name: `Edit ${kind}` });
+          await editor.getByLabel("Amount (SGD)").fill("25.75");
+          await editor.getByRole("button", { name: `Save ${kind}` }).press("Enter");
+        } else {
+          await historyView.getByRole("button", { name: /^Delete / }).press("Enter");
+          await page.getByRole("dialog", { name: `Delete ${kind}?` })
+            .getByRole("button", { name: `Delete ${kind}`, exact: true }).press("Enter");
+        }
+        await page.getByText("FinScope couldn’t load the transaction history.", { exact: true }).waitFor();
+        assert.equal(await oldAmount.count(), 0);
+        const denied = method === "PATCH" ? "save your changes" : "delete this entry";
+        await historyView.getByRole("alert").filter({ hasText: `FinScope couldn’t ${denied} because access was denied.` }).waitFor();
+        await historyView.getByRole("heading", { name: bank.name }).and(page.locator(":focus")).waitFor();
+
+        historyUnavailable = false;
+        amount = "34.56";
+        await historyView.getByRole("button", { name: "Try again" }).press("Enter");
+        await historyView.getByRole("table").getByText("−SGD 34.56", { exact: true }).waitFor();
+      });
+    }
   }
 });
 

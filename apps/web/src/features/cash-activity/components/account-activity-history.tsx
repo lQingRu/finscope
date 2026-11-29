@@ -13,6 +13,7 @@ import { Button } from "../../../shared/ui/button";
 import { formatDate, formatSgd } from "../../../shared/utils/financial-format";
 import { FormField } from "../../../shared/ui/form-field";
 import { ActivityFundingError, deleteActivity, listTransactions, TransactionApiError } from "../api/activity-api";
+import { activityHistoryQueryKey, discardHistoryCache } from "../api/history-cache";
 import { TransactionForm } from "./transaction-form";
 import { TransferForm } from "./transfer-form";
 import "./account-activity-history.css";
@@ -63,6 +64,7 @@ export function AccountActivityHistory({
   const deleteDescription = useId();
   const applyButton = useRef<HTMLButtonElement>(null);
   const queryClient = useQueryClient();
+  const historyKey = activityHistoryQueryKey(queryKey);
   const removal = useMutation({
     mutationFn: (entry: Transaction | TransferHistoryEntry) =>
       deleteActivity(token, "direction" in entry ? "transfer" : "transaction", entry.id),
@@ -73,12 +75,16 @@ export function AccountActivityHistory({
       heading.current?.focus();
     },
     onError: async (error) => {
-      if (isAccessError(error) || (error instanceof ApiError && error.status === 404)) {
+      const accessDenied = isAccessError(error);
+      if (accessDenied) {
+        reportWriteDenial("FinScope couldn’t delete this entry because access was denied.");
+        discardHistoryCache(queryClient, historyKey);
+      }
+      if (accessDenied || (error instanceof ApiError && error.status === 404)) {
         await queryClient.invalidateQueries({ queryKey });
       }
     },
   });
-  const historyKey = [...queryKey, "transactions"];
   const accountHistoryKey = [...historyKey, account.id];
   const history = useQuery<Awaited<ReturnType<typeof listTransactions>> | null>({
     queryKey: [...accountHistoryKey, filters],
@@ -88,12 +94,7 @@ export function AccountActivityHistory({
       } catch (error) {
         const accessDenied = isAccessError(error);
         if (accessDenied || isUnavailableHistory(error)) {
-          queryClient.removeQueries({
-            queryKey: accessDenied ? historyKey : accountHistoryKey,
-            type: "inactive",
-          });
-          // Failed refetches retain cached data. Clear the active result as well.
-          queryClient.setQueryData(requestKey, (cached) => cached === undefined ? undefined : null);
+          discardHistoryCache(queryClient, accessDenied ? historyKey : accountHistoryKey, requestKey);
         }
         throw error;
       }
@@ -103,6 +104,7 @@ export function AccountActivityHistory({
   const accessDenied = isAccessError(history.error);
   const unavailable = isUnavailableHistory(history.error);
   const historyBlocked = accessDenied || unavailable;
+  const historyLoading = history.isPending || (history.data === null && history.isFetching);
   useEffect(() => {
     if (unavailable) onAccountUnavailable();
   }, [onAccountUnavailable, unavailable]);
@@ -124,11 +126,26 @@ export function AccountActivityHistory({
         heading.current?.focus();
       }
       if (deleting) setDeleting(undefined);
-      if (activeEditor.current) changeEditor();
+      if (activeEditor.current) {
+        changeEditor();
+        heading.current?.focus();
+      }
       return;
     }
     if (deleting && dialog && !dialog.open) dialog.showModal();
   }, [changeEditor, deleting, heading, historyBlocked]);
+
+  function reportWriteDenial(message: string) {
+    deleteDialog.current?.close();
+    setDeleting(undefined);
+    if (activeEditor.current) changeEditor();
+    setNotice({ message, error: true });
+    heading.current?.focus();
+  }
+
+  function reportCorrectionDenial() {
+    reportWriteDenial("FinScope couldn’t save your changes because access was denied.");
+  }
 
   function applyFilters(filters: TransactionHistoryQuery) {
     changeEditor();
@@ -213,8 +230,8 @@ export function AccountActivityHistory({
           )}
         </div>
       </form>
-      {history.isPending && <p role="status" className="mt-4 text-sm text-muted">Loading transactions…</p>}
-      {history.isError && (
+      {historyLoading && <p role="status" className="mt-4 text-sm text-muted">Loading transactions…</p>}
+      {history.isError && !historyLoading && (
         <div className="mt-4">
           <p role="alert" className="text-sm text-danger">
             {accessDenied
@@ -311,10 +328,12 @@ export function AccountActivityHistory({
                             ? <TransferForm accounts={accounts} token={token} queryKey={queryKey}
                               transfer={entry} onCancel={() => onRequestHistoryAction(() => finishEditing(editor))}
                               onStatusChange={onCorrectionStatusChange}
+                              onAccessDenied={reportCorrectionDenial}
                               onCorrected={(saved) => finishEditing(editor, saved)} />
                             : <TransactionForm accounts={accounts} token={token} queryKey={queryKey}
                               transaction={entry} onCancel={() => onRequestHistoryAction(() => finishEditing(editor))}
                               onStatusChange={onCorrectionStatusChange}
+                              onAccessDenied={reportCorrectionDenial}
                               onCorrected={(saved) => finishEditing(editor, saved)} />}
                         </td>
                       </tr>
@@ -340,13 +359,11 @@ export function AccountActivityHistory({
           </p>
         )}
         {removal.isError && <p role="alert" className="mb-3 text-sm text-danger">
-          {isAccessError(removal.error)
-            ? "Your session no longer has access. Sign out and try again."
-            : removal.error instanceof ActivityFundingError && removal.error.fundingError
-              ? removal.error.fundingError
-              : removal.error instanceof ApiError && removal.error.status === 404
-                ? "This entry is no longer available."
-                : "FinScope couldn’t confirm the deletion. Check the account history before trying again."}
+          {removal.error instanceof ActivityFundingError && removal.error.fundingError
+            ? removal.error.fundingError
+            : removal.error instanceof ApiError && removal.error.status === 404
+              ? "This entry is no longer available."
+              : "FinScope couldn’t confirm the deletion. Check the account history before trying again."}
         </p>}
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" autoFocus disabled={removal.isPending} onClick={() => deleteDialog.current?.close()}>Cancel</Button>
