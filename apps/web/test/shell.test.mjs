@@ -557,6 +557,171 @@ test("distinguishes a failed history request, retry loading, and an empty histor
   assert.equal(await history.getByText("No transactions match these filters.").count(), 0);
 });
 
+test("corrects a transfer from the destination and deletes it from the source, refreshing both accounts", async (t) => {
+  const [bank, brokerage] = historyAccounts;
+  const id = "50000000-0000-4000-8000-000000000024";
+  let transfer = {
+    id, sourceAccountId: bank.id, destinationAccountId: brokerage.id,
+    amount: "10.00", date: "2026-06-02",
+  };
+  const page = await openWorkspace(t, {
+    path: "/accounts",
+    accounts: [
+      { ...bank, openingBalance: "100.00", balance: "90.00", earliestActivityDate: transfer.date },
+      { ...brokerage, balance: "10.00", earliestActivityDate: transfer.date },
+    ],
+    readHistory: (route, account) => route.fulfill({ json: {
+      transactions: [],
+      transfers: transfer ? [{ ...transfer, direction: account.id === bank.id ? "outgoing" : "incoming" }] : [],
+    } }),
+    write: (route, records) => {
+      const request = route.request();
+      assert.equal(new URL(request.url()).pathname, `/transfers/${id}`);
+      if (request.method() === "PATCH") {
+        const input = request.postDataJSON();
+        assert.deepEqual(input, {
+          sourceAccountId: bank.id, destinationAccountId: brokerage.id,
+          amount: "25.40", date: "2026-06-05",
+        });
+        transfer = { ...input, id };
+        records[0] = { ...records[0], balance: "74.60", earliestActivityDate: transfer.date };
+        records[1] = { ...records[1], balance: "25.40", earliestActivityDate: transfer.date };
+        return route.fulfill({ json: transfer });
+      }
+      assert.equal(request.method(), "DELETE");
+      transfer = undefined;
+      records[0] = { ...records[0], balance: "100.00", earliestActivityDate: null };
+      records[1] = { ...records[1], balance: "0.00", earliestActivityDate: null };
+      return route.fulfill({ status: 204 });
+    },
+  });
+  const history = page.getByRole("region", { name: "Transaction history" });
+  const accountSelector = page.getByLabel("Financial account", { exact: true });
+  const accountsLink = page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Accounts" });
+  const bankHistory = page.getByRole("link", { name: `View history for ${bank.name}` });
+  const accountRow = (account) => page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: new RegExp(account.name) }) });
+  const showBalances = async (bankBalance, brokerageBalance) => {
+    await accountRow(bank).getByText(bankBalance, { exact: true }).waitFor();
+    await accountRow(brokerage).getByText(brokerageBalance, { exact: true }).waitFor();
+  };
+
+  await showBalances("SGD 90.00", "SGD 10.00");
+  await bankHistory.click();
+  await history.getByText("−SGD 10.00", { exact: true }).waitFor();
+  await accountSelector.selectOption(brokerage.id);
+  await history.getByText("+SGD 10.00", { exact: true }).waitFor();
+  await history.getByRole("button", { name: /^Edit incoming transfer/ }).press("Enter");
+
+  const edit = history.getByRole("region", { name: "Edit transfer" });
+  const date = edit.getByLabel("Transfer date");
+  const save = edit.getByRole("button", { name: "Save transfer" });
+  const sameAccount = edit.getByLabel("Destination financial account").getByRole("option", { name: bank.name });
+  await sameAccount.waitFor({ state: "attached" });
+  assert.equal(await sameAccount.isDisabled(), true);
+  await date.fill("2026-05-31");
+  await save.press("Enter");
+  await edit.getByText(/Enter a date on or after both accounts/).waitFor();
+  await date.fill("2026-06-05");
+  await edit.getByLabel("Amount (SGD)").fill("25.40");
+  await save.press("Enter");
+  await history.getByRole("status").filter({ hasText: "Transfer updated." }).waitFor();
+  await history.getByRole("row").filter({ hasText: "5 Jun 2026" }).getByText("+SGD 25.40", { exact: true }).waitFor();
+
+  await accountsLink.click();
+  await showBalances("SGD 74.60", "SGD 25.40");
+  await bankHistory.click();
+  await history.getByRole("row").filter({ hasText: "5 Jun 2026" }).getByText("−SGD 25.40", { exact: true }).waitFor();
+  await history.getByRole("button", { name: /^Delete outgoing transfer/ }).press("Enter");
+  const confirm = page.getByRole("dialog", { name: "Delete transfer?" });
+  await confirm.getByText(/from both histories/).waitFor();
+  await confirm.getByRole("button", { name: "Delete transfer", exact: true }).press("Enter");
+  const empty = history.getByText("No transactions recorded for this account.");
+  await history.getByRole("status").filter({ hasText: "Transfer deleted." }).waitFor();
+  await empty.waitFor();
+  await accountSelector.selectOption(brokerage.id);
+  await history.getByRole("heading", { name: brokerage.name }).waitFor();
+  await empty.waitFor();
+  await accountsLink.click();
+  await showBalances("SGD 100.00", "SGD 0.00");
+});
+
+test("keeps transaction corrections and deletion retryable after validation and request failures", async (t) => {
+  const [bank, brokerage] = historyAccounts;
+  const id = "50000000-0000-4000-8000-000000000025";
+  let transaction = {
+    id, accountId: bank.id, type: "income", category: "Other Income",
+    amount: "12.34", date: "2026-06-02", description: null,
+  };
+  let rejectCorrection = true;
+  let rejectDeletion = true;
+  const correctionError = "Check the transaction amount and try again.";
+  const page = await openWorkspace(t, {
+    path: `/transactions?account=${bank.id}`,
+    accounts: historyAccounts,
+    readHistory: (route, account) => route.fulfill({ json: {
+      transactions: transaction?.accountId === account.id ? [transaction] : [],
+      transfers: [],
+    } }),
+    write: (route) => {
+      const request = route.request();
+      assert.equal(new URL(request.url()).pathname, `/transactions/${id}`);
+      if (request.method() === "PATCH") {
+        const { accountId, amount } = request.postDataJSON();
+        assert.deepEqual({ accountId, amount }, { accountId: brokerage.id, amount: "15.50" });
+        if (rejectCorrection) {
+          rejectCorrection = false;
+          return route.fulfill({ status: 400, json: {
+            status: "invalid_request", fieldErrors: { amount: correctionError },
+          } });
+        }
+        transaction = { ...transaction, accountId, amount };
+        return route.fulfill({ json: transaction });
+      }
+      assert.equal(request.method(), "DELETE");
+      if (rejectDeletion) {
+        rejectDeletion = false;
+        return route.fulfill({ status: 503, json: { status: "unavailable" } });
+      }
+      transaction = undefined;
+      return route.fulfill({ status: 204 });
+    },
+  });
+  const history = page.getByRole("region", { name: "Transaction history" });
+  await history.getByRole("button", { name: /^Edit Other Income transaction/ }).press("Enter");
+  const edit = history.getByRole("region", { name: "Edit transaction" });
+  const account = edit.getByLabel("Financial account", { exact: true });
+  const amount = edit.getByLabel("Amount (SGD)");
+  const save = edit.getByRole("button", { name: "Save transaction" });
+  await account.selectOption(brokerage.id);
+  await amount.fill("0");
+  await save.press("Enter");
+  await edit.getByText(/Enter a positive SGD amount/).waitFor();
+  await amount.fill("15.50");
+  await save.click();
+  await edit.getByText(correctionError).waitFor();
+  assert.equal(await amount.inputValue(), "15.50");
+  assert.equal(await account.inputValue(), brokerage.id);
+  await history.getByRole("row").getByText("+SGD 12.34", { exact: true }).waitFor();
+  await save.click();
+  await history.getByRole("status").filter({ hasText: `Transaction moved to ${brokerage.name}.` }).waitFor();
+  const empty = history.getByText("No transactions recorded for this account.");
+  await empty.waitFor();
+
+  await page.getByLabel("Financial account", { exact: true }).selectOption(brokerage.id);
+  const correctedAmount = history.getByText("+SGD 15.50", { exact: true });
+  await correctedAmount.waitFor();
+  await history.getByRole("button", { name: /^Delete Other Income transaction/ }).press("Enter");
+  const confirm = page.getByRole("dialog", { name: "Delete transaction?" });
+  const remove = confirm.getByRole("button", { name: "Delete transaction", exact: true });
+  await remove.press("Enter");
+  await confirm.getByRole("alert").filter({ hasText: "FinScope couldn’t confirm the deletion." }).waitFor();
+  await correctedAmount.waitFor();
+  await remove.click();
+  await confirm.waitFor({ state: "hidden" });
+  await history.getByRole("status").filter({ hasText: "Transaction deleted." }).waitFor();
+  await empty.waitFor();
+});
+
 test("shows the Google sign-in screen to a signed-out visitor", async (t) => {
   const page = await openWorkspace(t, { path: "/accounts?open=true", signedIn: false });
   await page.getByRole("heading", { name: "Sign in to FinScope" }).waitFor();
