@@ -1,5 +1,5 @@
 import { Link, useNavigate } from '@tanstack/react-router';
-import { useEffect, useId } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { AccountActivityHistory } from '../../features/cash-activity/components/account-activity-history';
 import type { LabeledAccount } from '../../features/financial-accounts/account-labels';
 import { buttonVariants } from '../../shared/ui/button';
@@ -19,17 +19,27 @@ export function Transactions({
 }) {
   const navigate = useNavigate({ from: '/transactions' });
   const headingId = useId();
+  const historyHeading = useRef<HTMLHeadingElement>(null);
+  const recoveryAccountId = useRef<string>(undefined);
   const defaultAccount =
     accountId === undefined && accounts.length === 1 ? accounts[0] : undefined;
   const defaultAccountId = defaultAccount?.id;
   const account = defaultAccount ?? accounts.find(({ id }) => id === accountId);
   const unavailable = accountId !== undefined && !account;
+  const selectedAccountId = account?.id;
 
   useEffect(() => {
     if (defaultAccountId) {
       void navigate({ search: { account: defaultAccountId }, replace: true });
     }
   }, [defaultAccountId, navigate]);
+
+  useEffect(() => {
+    if (selectedAccountId && recoveryAccountId.current === selectedAccountId) {
+      recoveryAccountId.current = undefined;
+      historyHeading.current?.focus();
+    }
+  }, [selectedAccountId]);
 
   return (
     <div className='min-w-0'>
@@ -65,9 +75,11 @@ export function Transactions({
                     {...attributes}
                     value={account?.id ?? ''}
                     onChange={(event) => {
-                      void navigate({
-                        search: { account: event.currentTarget.value },
-                      });
+                      const nextAccountId = event.currentTarget.value;
+                      if (unavailable && accounts.length === 1) {
+                        recoveryAccountId.current = nextAccountId;
+                      }
+                      void navigate({ search: { account: nextAccountId } });
                     }}
                   >
                     <option value='' disabled>
@@ -90,6 +102,7 @@ export function Transactions({
             account={account}
             accounts={accounts}
             headingId={headingId}
+            headingRef={historyHeading}
             token={token}
             queryKey={queryKey}
           />

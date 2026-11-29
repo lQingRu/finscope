@@ -350,9 +350,11 @@ test("opens a different account after following an unavailable Transactions URL"
   const history = page.getByRole("region", { name: "Transaction history" });
   assert.equal(await history.count(), 0);
 
-  await page.getByLabel("Financial account", { exact: true }).selectOption(bank.id);
+  const selector = page.getByLabel("Financial account", { exact: true });
+  await selector.focus();
+  await selector.selectOption(bank.id);
   await page.waitForURL(`**/transactions?account=${bank.id}`);
-  await history.getByText(bank.name, { exact: true }).waitFor();
+  await history.getByRole("heading", { name: bank.name }).and(page.locator(":focus")).waitFor();
 });
 
 test("offers to open a financial account when Transactions has no eligible accounts", async (t) => {
@@ -555,6 +557,66 @@ test("distinguishes a failed history request, retry loading, and an empty histor
   }
   await empty.waitFor();
   assert.equal(await history.getByText("No transactions match these filters.").count(), 0);
+});
+
+test("removes cached history and its open confirmation when a refresh loses access", async (t) => {
+  const [bank] = historyAccounts;
+  const transaction = {
+    id: "50000000-0000-4000-8000-000000000026", accountId: bank.id, type: "expense",
+    category: "Food", amount: "12.34", date: "2026-06-02", description: "Lunch",
+  };
+  for (const [status, message] of [
+    [403, "Your session no longer has access."],
+    [404, "This financial account is no longer available."],
+  ]) {
+    await t.test(`history returns ${status}`, async (t) => {
+      let invalidateAccess = false;
+      let delayUnfiltered = false;
+      const unfilteredResponse = Promise.withResolvers();
+      const page = await openWorkspace(t, {
+        path: `/transactions?account=${bank.id}`,
+        accounts: [bank],
+        readHistory: async (route) => {
+          if (!invalidateAccess) return route.fulfill({ json: { transactions: [transaction], transfers: [] } });
+          if (delayUnfiltered && !new URL(route.request().url()).searchParams.has("type")) {
+            await unfilteredResponse.promise;
+          }
+          return route.fulfill({ status, json: {} });
+        },
+      });
+      const history = page.getByRole("region", { name: "Transaction history" });
+      const remove = history.getByRole("button", { name: /^Delete Food transaction/ });
+      await remove.waitFor();
+      await history.getByLabel("Filter by type").selectOption("expense");
+      const filtered = page.waitForResponse((response) =>
+        new URL(response.url()).searchParams.get("type") === "expense" && response.ok());
+      await history.getByRole("button", { name: "Apply filters" }).press("Enter");
+      await filtered;
+      await remove.press("Enter");
+      const confirm = page.getByRole("dialog", { name: "Delete transaction?" });
+      await confirm.waitFor();
+      invalidateAccess = true;
+      const denied = page.waitForResponse((response) =>
+        response.status() === status && new URL(response.url()).pathname.endsWith("/transactions"));
+      await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+      await denied;
+      await confirm.waitFor({ state: "hidden" });
+      const error = history.getByRole("alert").filter({ hasText: message });
+      await error.waitFor();
+      assert.equal(await history.getByRole("table").count(), 0);
+      assert.equal(await history.getByText("No transactions recorded for this account.").count(), 0);
+
+      try {
+        delayUnfiltered = true;
+        await history.getByRole("button", { name: "Clear filters" }).press("Enter");
+        await history.getByRole("status").filter({ hasText: "Loading transactions" }).waitFor();
+        assert.equal(await history.getByRole("table").count(), 0);
+      } finally {
+        unfilteredResponse.resolve();
+      }
+      await error.waitFor();
+    });
+  }
 });
 
 test("corrects a transfer from the destination and deletes it from the source, refreshing both accounts", async (t) => {

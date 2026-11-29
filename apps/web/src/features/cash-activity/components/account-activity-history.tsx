@@ -4,6 +4,7 @@ import type { Transfer, TransferHistoryEntry } from "@finscope/contracts/transfe
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
+import type { RefObject } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import type { LabeledAccount } from "../../financial-accounts/account-labels";
@@ -23,10 +24,15 @@ const historyFilterForm = z.preprocess(
 );
 type HistoryEditor = { kind: "transaction" | "transfer"; id: string };
 
-export function AccountActivityHistory({ account, accounts, headingId, token, queryKey }: {
+function isUnavailableHistory(error: unknown) {
+  return error instanceof TransactionApiError && error.status === 404;
+}
+
+export function AccountActivityHistory({ account, accounts, headingId, headingRef: heading, token, queryKey }: {
   account: LabeledAccount;
   accounts: LabeledAccount[];
   headingId: string;
+  headingRef: RefObject<HTMLHeadingElement | null>;
   token: string;
   queryKey: readonly string[];
 }) {
@@ -43,7 +49,6 @@ export function AccountActivityHistory({ account, accounts, headingId, token, qu
   const deleteDialog = useRef<HTMLDialogElement>(null);
   const deleteTitle = useId();
   const deleteDescription = useId();
-  const heading = useRef<HTMLHeadingElement>(null);
   const applyButton = useRef<HTMLButtonElement>(null);
   const queryClient = useQueryClient();
   const removal = useMutation({
@@ -61,16 +66,40 @@ export function AccountActivityHistory({ account, accounts, headingId, token, qu
       }
     },
   });
+  const accountHistoryKey = [...queryKey, "transactions", account.id];
   const history = useQuery({
-    queryKey: [...queryKey, "transactions", account.id, filters],
-    queryFn: ({ signal }) => listTransactions(token, account.id, filters, signal),
-    retry: (count, error) => !isAccessError(error)
-      && !(error instanceof TransactionApiError && error.status === 404) && count < 1,
+    queryKey: [...accountHistoryKey, filters],
+    queryFn: async ({ signal }) => {
+      try {
+        return await listTransactions(token, account.id, filters, signal);
+      } catch (error) {
+        if (isAccessError(error) || isUnavailableHistory(error)) {
+          queryClient.removeQueries({ queryKey: accountHistoryKey, type: "inactive" });
+        }
+        throw error;
+      }
+    },
+    retry: (count, error) => !isAccessError(error) && !isUnavailableHistory(error) && count < 1,
   });
+  const accessDenied = isAccessError(history.error);
+  const unavailable = isUnavailableHistory(history.error);
+  const historyBlocked = accessDenied || unavailable;
   useEffect(() => {
     const dialog = deleteDialog.current;
+    if (historyBlocked) {
+      if (dialog?.open) {
+        dialog.close();
+        heading.current?.focus();
+      }
+      if (deleting) setDeleting(undefined);
+      if (activeEditor.current) {
+        activeEditor.current = undefined;
+        setEditor(undefined);
+      }
+      return;
+    }
     if (deleting && dialog && !dialog.open) dialog.showModal();
-  }, [deleting]);
+  }, [deleting, heading, historyBlocked]);
 
   function changeEditor(next?: HistoryEditor) {
     activeEditor.current = next;
@@ -91,7 +120,8 @@ export function AccountActivityHistory({ account, accounts, headingId, token, qu
   const sourceLabel = deletingTransfer && accounts.find(({ id }) => id === deletingTransfer.sourceAccountId)?.label;
   const destinationLabel = deletingTransfer && accounts.find(({ id }) => id === deletingTransfer.destinationAccountId)?.label;
 
-  const entries = history.data && [...history.data.transactions, ...(history.data.transfers ?? [])]
+  const visibleHistory = historyBlocked ? undefined : history.data;
+  const entries = visibleHistory && [...visibleHistory.transactions, ...(visibleHistory.transfers ?? [])]
     .sort((first, second) => second.date.localeCompare(first.date));
 
   function finishEditing(editor: HistoryEditor, saved?: Transaction | Transfer) {
@@ -162,20 +192,20 @@ export function AccountActivityHistory({ account, accounts, headingId, token, qu
       {history.isError && (
         <div className="mt-4">
           <p role="alert" className="text-sm text-danger">
-            {isAccessError(history.error)
+            {accessDenied
               ? "Your session no longer has access. Sign out and try again."
-              : history.error instanceof TransactionApiError && history.error.status === 404
+              : unavailable
                 ? "This financial account is no longer available."
                 : "FinScope couldn’t load the transaction history."}
           </p>
-          {!isAccessError(history.error) && !(history.error instanceof TransactionApiError && history.error.status === 404)
+          {!historyBlocked
             && <Button variant="outline" className="mt-3" onClick={() => {
               heading.current?.focus();
               void history.refetch();
             }}>Try again</Button>}
         </div>
       )}
-      {notice && <p role="status" className="mt-4 text-sm text-positive">{notice}</p>}
+      {!historyBlocked && notice && <p role="status" className="mt-4 text-sm text-positive">{notice}</p>}
       {entries?.length === 0 && (
         <p className="mt-4 border-t border-line pt-4 text-sm text-muted">
           {Object.keys(filters).length ? "No transactions match these filters." : "No transactions recorded for this account."}
@@ -270,7 +300,7 @@ export function AccountActivityHistory({ account, accounts, headingId, token, qu
         onCancel={(event) => { if (removal.isPending) event.preventDefault(); }}
         onClose={() => setDeleting(undefined)}>
         <h3 id={deleteTitle} className="font-semibold">Delete {deletingTransfer ? "transfer" : "transaction"}?</h3>
-        {deleting && (
+        {!historyBlocked && deleting && (
           <p id={deleteDescription} className="my-3 break-words text-sm">
             {"direction" in deleting
               ? <>Remove the {formatSgd(deleting.amount)} transfer on {formatDate(deleting.date)} from both histories.
@@ -289,7 +319,7 @@ export function AccountActivityHistory({ account, accounts, headingId, token, qu
         </p>}
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" autoFocus disabled={removal.isPending} onClick={() => deleteDialog.current?.close()}>Cancel</Button>
-          <Button disabled={removal.isPending || !deleting ||
+          <Button disabled={historyBlocked || removal.isPending || !deleting ||
             (removal.error instanceof ApiError && removal.error.status === 404)}
             onClick={() => { if (deleting) removal.mutate(deleting); }}>
             {removal.isPending ? "Deleting…" : deletingTransfer ? "Delete transfer" : "Delete transaction"}
