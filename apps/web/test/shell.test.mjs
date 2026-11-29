@@ -697,6 +697,51 @@ test("requires fresh history for a previously viewed account after workspace acc
   }
 });
 
+test("keeps denied history hidden after a failed retry until a fresh read succeeds", async (t) => {
+  const [bank] = historyAccounts;
+  const transaction = {
+    id: "50000000-0000-4000-8000-000000000034", accountId: bank.id, type: "expense",
+    category: "Food", amount: "12.34", date: "2026-06-02", description: null,
+  };
+  for (const [denial, message] of [
+    [401, "Your session no longer has access."],
+    [403, "Your session no longer has access."],
+    [404, "This financial account is no longer available."],
+  ]) {
+    await t.test(`history returns ${denial} and then 503`, async (t) => {
+      let status = 200;
+      let amount = transaction.amount;
+      const page = await openWorkspace(t, {
+        path: `/transactions?account=${bank.id}`,
+        accounts: [bank],
+        readHistory: (route) => status === 200
+          ? route.fulfill({ json: { transactions: [{ ...transaction, amount }], transfers: [] } })
+          : route.fulfill({ status, json: {} }),
+      });
+      const historyView = page.getByRole("region", { name: "Transaction history" });
+      const rows = historyView.getByRole("table");
+      const alerts = historyView.getByRole("alert");
+      await rows.getByText("−SGD 12.34", { exact: true }).waitFor();
+
+      status = denial;
+      await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+      await alerts.filter({ hasText: message }).waitFor();
+      assert.equal(await rows.count(), 0);
+
+      status = 503;
+      await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+      await alerts.filter({ hasText: "FinScope couldn’t load the transaction history." }).waitFor();
+      assert.equal(await rows.count(), 0);
+
+      status = 200;
+      amount = "34.56";
+      await historyView.getByRole("button", { name: "Try again" }).press("Enter");
+      await rows.getByText("−SGD 34.56", { exact: true }).waitFor();
+      assert.equal(await rows.getByText("−SGD 12.34", { exact: true }).count(), 0);
+    });
+  }
+});
+
 test("corrects a transfer from the destination and deletes it from the source, refreshing both accounts", async (t) => {
   const [bank, brokerage] = historyAccounts;
   const id = "50000000-0000-4000-8000-000000000024";

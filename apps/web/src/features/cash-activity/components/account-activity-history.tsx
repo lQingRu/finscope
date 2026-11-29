@@ -80,16 +80,20 @@ export function AccountActivityHistory({
   });
   const historyKey = [...queryKey, "transactions"];
   const accountHistoryKey = [...historyKey, account.id];
-  const history = useQuery({
+  const history = useQuery<Awaited<ReturnType<typeof listTransactions>> | null>({
     queryKey: [...accountHistoryKey, filters],
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal, queryKey: requestKey }) => {
       try {
         return await listTransactions(token, account.id, filters, signal);
       } catch (error) {
-        if (isAccessError(error)) {
-          queryClient.removeQueries({ queryKey: historyKey, type: "inactive" });
-        } else if (isUnavailableHistory(error)) {
-          queryClient.removeQueries({ queryKey: accountHistoryKey, type: "inactive" });
+        const accessDenied = isAccessError(error);
+        if (accessDenied || isUnavailableHistory(error)) {
+          queryClient.removeQueries({
+            queryKey: accessDenied ? historyKey : accountHistoryKey,
+            type: "inactive",
+          });
+          // Failed refetches retain cached data. Clear the active result as well.
+          queryClient.setQueryData(requestKey, (cached) => cached === undefined ? undefined : null);
         }
         throw error;
       }
@@ -104,7 +108,7 @@ export function AccountActivityHistory({
   }, [onAccountUnavailable, unavailable]);
 
   const editedEntries = editor?.kind === "transfer" ? history.data?.transfers : history.data?.transactions;
-  const editorMissing = Boolean(editor && history.isSuccess && !editedEntries?.some(({ id }) => id === editor.id));
+  const editorMissing = Boolean(editor && history.isSuccess && history.data && !editedEntries?.some(({ id }) => id === editor.id));
   useEffect(() => {
     if (!editor || !editorMissing) return;
     changeEditor();
