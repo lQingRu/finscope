@@ -1,9 +1,9 @@
 import type { ReportingPeriod } from "@finscope/contracts/financial-accounts";
 import type { Session } from "@supabase/supabase-js";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useMatch, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { AccountActivityHistory } from "../../features/cash-activity/components/account-activity-history";
+import { activityHistoryQueryKey, discardHistoryCache } from "../../features/cash-activity/api/history-cache";
 import { labelFinancialAccounts } from "../../features/financial-accounts/account-labels";
 import { listAccounts } from "../../features/financial-accounts/api/account-api";
 import { AccountForm, AccountList } from "../../features/financial-accounts/components/accounts";
@@ -15,8 +15,8 @@ import { Button } from "../../shared/ui/button";
 import { StateMessage } from "../../shared/ui/state-message";
 import { SignedInShell } from "../layouts/signed-in-shell";
 import { QuickActions } from "../quick-actions";
-
-export const accountsQueryKey = ["financial-accounts"] as const;
+import { workspaceQueryKey } from "../workspace-query-key";
+import { Transactions } from "./transactions";
 
 export function Workspace({ session, signingOut, onSignOut, signOutError }: {
   session: Session;
@@ -25,46 +25,57 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
   signOutError: string;
 }) {
   const [period, setPeriod] = useState<ReportingPeriod>();
-  const [historyId, setHistoryId] = useState<string>();
   const accountsMatch = useMatch({ from: "/workspace/accounts", shouldThrow: false });
+  const transactionsMatch = useMatch({ from: "/workspace/transactions", shouldThrow: false });
   const navigate = useNavigate();
   const isAccounts = Boolean(accountsMatch);
+  const view = isAccounts ? "Accounts" : transactionsMatch ? "Transactions" : "Overview";
   const accountFormOpen = accountsMatch?.search.open === true;
   const holdingsId = accountsMatch?.search.holdings;
   const [accountNotice, setAccountNotice] = useState("");
   const [activityNotice, setActivityNotice] = useState<{ message: string; holdings?: string }>();
-  const previousView = useRef(isAccounts);
+  const previousView = useRef(view);
 
   useEffect(() => {
-    if (previousView.current === isAccounts) return;
-    previousView.current = isAccounts;
-    setHistoryId(undefined);
+    if (previousView.current === view) return;
+    previousView.current = view;
     setAccountNotice("");
     if (!accountFormOpen) document.getElementById("workspace-title")?.focus();
-  }, [isAccounts, accountFormOpen]);
-  const queryKey = [...accountsQueryKey, session.user.id];
-  const reportingPeriod = isAccounts ? undefined : period;
-  const accounts = useQuery({
+  }, [view, accountFormOpen]);
+  const queryKey = [...workspaceQueryKey, session.user.id];
+  const queryClient = useQueryClient();
+  const reportingPeriod = view === "Overview" ? period : undefined;
+  const accounts = useQuery<Awaited<ReturnType<typeof listAccounts>> | null>({
     queryKey: [...queryKey, "overview", reportingPeriod],
-    queryFn: ({ signal }) => listAccounts(session.access_token, reportingPeriod, signal),
+    queryFn: async ({ signal, queryKey: requestKey }) => {
+      try {
+        return await listAccounts(session.access_token, reportingPeriod, signal);
+      } catch (error) {
+        if (isAccessError(error)) {
+          discardHistoryCache(queryClient, activityHistoryQueryKey(queryKey));
+          queryClient.setQueryData(requestKey, (cached) => cached === undefined ? undefined : null);
+        }
+        throw error;
+      }
+    },
     placeholderData: keepPreviousData,
     retry: (failureCount, error) => !isAccessError(error) && failureCount < 1,
   });
   const portfolio = useQuery({
     queryKey: [...queryKey, "portfolio"],
     queryFn: ({ signal }) => getPortfolioValuation(session.access_token, signal),
-    enabled: !isAccounts && accounts.isSuccess,
+    enabled: view === "Overview" && accounts.isSuccess,
     retry: (count, error) => !isAccessError(error) && count < 1,
   });
   const shell = {
-    title: isAccounts ? "Accounts" : "Overview",
+    title: view,
     profile: session.user.email || "FinScope profile",
     signingOut,
     onSignOut,
     error: signOutError,
   };
 
-  if (accounts.isPending) {
+  if (accounts.isPending || (transactionsMatch && accounts.isPlaceholderData)) {
     return (
       <SignedInShell {...shell}>
         <StateMessage kind="loading" className="ui-card p-5">Loading your financial accounts…</StateMessage>
@@ -72,7 +83,11 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
     );
   }
 
-  if (accounts.isError) {
+  const accountData = accounts.data;
+  const accountRefreshFailed = Boolean(
+    transactionsMatch && accountData && accounts.isRefetchError && !isAccessError(accounts.error),
+  );
+  if (!accountData || (accounts.isError && !accountRefreshFailed)) {
     if (accounts.error instanceof ApiError && accounts.error.status === 403) {
       return (
         <SignedInShell {...shell}>
@@ -103,8 +118,7 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
     );
   }
 
-  const ownedAccounts = labelFinancialAccounts(accounts.data.accounts);
-  const selectedAccount = ownedAccounts.find(({ id }) => id === historyId);
+  const ownedAccounts = labelFinancialAccounts(accountData.accounts);
   const selectedBrokerage = ownedAccounts.find(({ id, type }) => id === holdingsId && type === "brokerage");
   const token = session.access_token;
 
@@ -132,6 +146,14 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
     <SignedInShell {...shell} quickActions={quickActions} contextualActions={isAccounts && !accountFormOpen && (
       <Button id="open-account-action" onClick={openAccountForm}>Open a financial account</Button>
     )}>
+      {accountRefreshFailed && (
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <StateMessage kind="error">FinScope couldn’t refresh your financial accounts.</StateMessage>
+          <Button variant="outline" disabled={accounts.isFetching} onClick={() => void accounts.refetch()}>
+            Retry account refresh
+          </Button>
+        </div>
+      )}
       {activityNotice && (
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <StateMessage kind="success">{activityNotice.message}</StateMessage>
@@ -154,10 +176,7 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
           <div className="grid min-w-0 gap-6">
             {accountNotice && <StateMessage kind="success">{accountNotice}</StateMessage>}
             <AccountList accounts={ownedAccounts} token={token} queryKey={queryKey} onOpenAccount={openAccountForm}
-              historyId={historyId} onHistory={(id) => {
-                if (id === historyId) document.querySelector<HTMLElement>("#account-transaction-history h2")?.focus();
-                else setHistoryId(id);
-              }} holdingsId={holdingsId} onHoldings={(id) => {
+              holdingsId={holdingsId} onHoldings={(id) => {
                 if (id === holdingsId) document.getElementById("brokerage-holdings-heading")?.focus();
                 else showHoldings(id);
               }} />
@@ -168,18 +187,14 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
                   document.getElementById(`holdings-${selectedBrokerage.id}`)?.focus();
                 }} />
             )}
-            {selectedAccount && (
-              <AccountActivityHistory key={`history-${selectedAccount.id}`} account={selectedAccount} accounts={ownedAccounts}
-                token={token} queryKey={queryKey} onClose={() => {
-                  setHistoryId(undefined);
-                  document.getElementById(`history-${selectedAccount.id}`)?.focus();
-                }} />
-            )}
           </div>
         )
+      ) : transactionsMatch ? (
+        <Transactions accountId={transactionsMatch.search.account} accounts={ownedAccounts} token={token}
+          queryKey={queryKey} refreshAccounts={accounts.refetch} />
       ) : (
         <Overview
-          summary={accounts.data.summary}
+          summary={accountData.summary}
           accounts={ownedAccounts}
           period={period}
           isReportingPeriodLoading={accounts.isPlaceholderData}

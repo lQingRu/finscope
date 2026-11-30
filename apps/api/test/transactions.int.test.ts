@@ -646,6 +646,7 @@ test("deleting a transfer reverses both balances and deleting everyday activity 
 
   await expectAmounts("1400.00", "2000.00", "3400.00", "500.00", "100.00", "400.00");
   for (const path of [transferPath, expensePath]) {
+    assert.equal((await workspace.app.inject({ method: "DELETE", url: path })).statusCode, 401);
     assert.equal((await other.request("DELETE", path)).statusCode, 404);
   }
   await expectAmounts("1400.00", "2000.00", "3400.00", "500.00", "100.00", "400.00");

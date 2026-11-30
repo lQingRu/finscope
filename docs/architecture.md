@@ -43,6 +43,8 @@ Features own routes by what they do. For example, Transactions owns the account 
 ## Frontend module ownership
 
 - The app owns routing, session, and providers. The workspace coordinates features and scopes TanStack Query's cache entries to the signed-in user. [App](../apps/web/src/app) · [Workspace](../apps/web/src/app/routes/workspace.tsx)
+- The session gate loads the workspace JavaScript after it has a session. If that download fails, reloading retries it at the current URL. [Session gate](../apps/web/src/app/session/session-gate.tsx)
+- Transactions uses the `account` search parameter as the source of the selected account. History queries include that account and the applied filters under the signed-in user's cache key. [Router](../apps/web/src/app/routes/router.tsx) · [History queries](../apps/web/src/features/cash-activity/components/account-activity-history.tsx)
 - Features keep their UI, validation, and HTTP calls together. Financial Accounts manages accounts, Cash Activity handles transactions and transfers, Investments handles ETF trades and holdings, and Overview displays reporting and valuation data supplied by the workspace. [Features](../apps/web/src/features)
 - Shared code holds reusable UI and utilities. Global styles own theme tokens, and feature-specific styles live with their views. [Shared code](../apps/web/src/shared) · [Global styles](../apps/web/src/app/styles/globals.css)
 

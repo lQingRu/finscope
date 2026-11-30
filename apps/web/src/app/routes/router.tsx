@@ -16,8 +16,15 @@ const accountsRoute = createRoute({
     holdings: typeof search.holdings === "string" ? search.holdings : undefined,
   }),
 });
+const transactionsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/transactions",
+  validateSearch: (search: Record<string, unknown>): { account?: string } => ({
+    account: search.account === undefined ? undefined : typeof search.account === "string" ? search.account : "",
+  }),
+});
 export const router = createRouter({
-  routeTree: rootRoute.addChildren([workspaceRoute.addChildren([overviewRoute, accountsRoute])]),
+  routeTree: rootRoute.addChildren([workspaceRoute.addChildren([overviewRoute, accountsRoute, transactionsRoute])]),
 });
 
 declare module "@tanstack/react-router" {

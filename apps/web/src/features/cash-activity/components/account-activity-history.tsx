@@ -3,7 +3,8 @@ import type { Transaction, TransactionHistoryQuery } from "@finscope/contracts/t
 import type { Transfer, TransferHistoryEntry } from "@finscope/contracts/transfers";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
+import type { RefObject } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import type { LabeledAccount } from "../../financial-accounts/account-labels";
@@ -12,8 +13,10 @@ import { Button } from "../../../shared/ui/button";
 import { formatDate, formatSgd } from "../../../shared/utils/financial-format";
 import { FormField } from "../../../shared/ui/form-field";
 import { ActivityFundingError, deleteActivity, listTransactions, TransactionApiError } from "../api/activity-api";
+import { activityHistoryQueryKey, discardHistoryCache } from "../api/history-cache";
 import { TransactionForm } from "./transaction-form";
 import { TransferForm } from "./transfer-form";
+import "./account-activity-history.css";
 
 const emptyFilters = { type: "", category: "", from: "", to: "" };
 const historyFilterForm = z.preprocess(
@@ -22,64 +25,131 @@ const historyFilterForm = z.preprocess(
 );
 type HistoryEditor = { kind: "transaction" | "transfer"; id: string };
 
-export function AccountActivityHistory({ account, accounts, token, queryKey, onClose }: {
+function isUnavailableHistory(error: unknown) {
+  return error instanceof TransactionApiError && error.status === 404;
+}
+
+export function AccountActivityHistory({
+  account, accounts, headingId, headingRef: heading, token, queryKey,
+  onCorrectionStatusChange, onRequestHistoryAction, correctionSaving, onAccountUnavailable,
+}: {
   account: LabeledAccount;
   accounts: LabeledAccount[];
+  headingId: string;
+  headingRef: RefObject<HTMLHeadingElement | null>;
   token: string;
   queryKey: readonly string[];
-  onClose: () => void;
+  onCorrectionStatusChange: (dirty: boolean, saving: boolean) => void;
+  onRequestHistoryAction: (action: () => void) => void;
+  correctionSaving: boolean;
+  onAccountUnavailable: () => void;
 }) {
   const [filters, setFilters] = useState<TransactionHistoryQuery>({});
   const [editor, setEditor] = useState<HistoryEditor>();
   const activeEditor = useRef<HistoryEditor | undefined>(undefined);
+  const changeEditor = useCallback((next?: HistoryEditor) => {
+    activeEditor.current = next;
+    setEditor(next);
+    onCorrectionStatusChange(false, false);
+  }, [onCorrectionStatusChange]);
   const { register, handleSubmit, reset, setValue, watch, formState: { errors } } = useForm({
     defaultValues: emptyFilters,
     resolver: zodResolver(historyFilterForm),
   });
   const [type, from, to] = watch(["type", "from", "to"]);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ message: string; error?: true }>();
   const [deleting, setDeleting] = useState<Transaction | TransferHistoryEntry>();
   const deleteDialog = useRef<HTMLDialogElement>(null);
   const deleteTitle = useId();
   const deleteDescription = useId();
-  const headingId = useId();
-  const heading = useRef<HTMLHeadingElement>(null);
+  const applyButton = useRef<HTMLButtonElement>(null);
   const queryClient = useQueryClient();
+  const historyKey = activityHistoryQueryKey(queryKey);
   const removal = useMutation({
     mutationFn: (entry: Transaction | TransferHistoryEntry) =>
       deleteActivity(token, "direction" in entry ? "transfer" : "transaction", entry.id),
     onSuccess: async (_data, entry) => {
       await queryClient.invalidateQueries({ queryKey });
       deleteDialog.current?.close();
-      setNotice("direction" in entry ? "Transfer deleted." : "Transaction deleted.");
+      setNotice({ message: "direction" in entry ? "Transfer deleted." : "Transaction deleted." });
       heading.current?.focus();
     },
     onError: async (error) => {
-      if (isAccessError(error) || (error instanceof ApiError && error.status === 404)) {
+      const accessDenied = isAccessError(error);
+      if (accessDenied) {
+        reportWriteDenial("FinScope couldn’t delete this entry because access was denied.");
+        discardHistoryCache(queryClient, historyKey);
+      }
+      if (accessDenied || (error instanceof ApiError && error.status === 404)) {
         await queryClient.invalidateQueries({ queryKey });
       }
     },
   });
-  const history = useQuery({
-    queryKey: [...queryKey, "transactions", account.id, filters],
-    queryFn: ({ signal }) => listTransactions(token, account.id, filters, signal),
-    retry: (count, error) => !isAccessError(error)
-      && !(error instanceof TransactionApiError && error.status === 404) && count < 1,
+  const accountHistoryKey = [...historyKey, account.id];
+  const history = useQuery<Awaited<ReturnType<typeof listTransactions>> | null>({
+    queryKey: [...accountHistoryKey, filters],
+    queryFn: async ({ signal, queryKey: requestKey }) => {
+      try {
+        return await listTransactions(token, account.id, filters, signal);
+      } catch (error) {
+        const accessDenied = isAccessError(error);
+        if (accessDenied || isUnavailableHistory(error)) {
+          discardHistoryCache(queryClient, accessDenied ? historyKey : accountHistoryKey, requestKey);
+        }
+        throw error;
+      }
+    },
+    retry: (count, error) => !isAccessError(error) && !isUnavailableHistory(error) && count < 1,
   });
-  useEffect(() => { heading.current?.focus(); }, []);
+  const accessDenied = isAccessError(history.error);
+  const unavailable = isUnavailableHistory(history.error);
+  const historyBlocked = accessDenied || unavailable;
+  const historyLoading = history.isPending || (history.data === null && history.isFetching);
+  useEffect(() => {
+    if (unavailable) onAccountUnavailable();
+  }, [onAccountUnavailable, unavailable]);
+
+  const editedEntries = editor?.kind === "transfer" ? history.data?.transfers : history.data?.transactions;
+  const editorMissing = Boolean(editor && history.isSuccess && history.data && !editedEntries?.some(({ id }) => id === editor.id));
+  useEffect(() => {
+    if (!editor || !editorMissing) return;
+    changeEditor();
+    setNotice({ message: `This ${editor.kind} is no longer in this history.`, error: true });
+    heading.current?.focus();
+  }, [changeEditor, editor, editorMissing, heading]);
+
   useEffect(() => {
     const dialog = deleteDialog.current;
+    if (historyBlocked) {
+      if (dialog?.open) {
+        dialog.close();
+        heading.current?.focus();
+      }
+      if (deleting) setDeleting(undefined);
+      if (activeEditor.current) {
+        changeEditor();
+        heading.current?.focus();
+      }
+      return;
+    }
     if (deleting && dialog && !dialog.open) dialog.showModal();
-  }, [deleting]);
+  }, [changeEditor, deleting, heading, historyBlocked]);
 
-  function changeEditor(next?: HistoryEditor) {
-    activeEditor.current = next;
-    setEditor(next);
+  function reportWriteDenial(message: string) {
+    deleteDialog.current?.close();
+    setDeleting(undefined);
+    if (activeEditor.current) changeEditor();
+    setNotice({ message, error: true });
+    heading.current?.focus();
+  }
+
+  function reportCorrectionDenial() {
+    reportWriteDenial("FinScope couldn’t save your changes because access was denied.");
   }
 
   function applyFilters(filters: TransactionHistoryQuery) {
     changeEditor();
-    setNotice("");
+    setNotice(undefined);
     setFilters(filters);
   }
 
@@ -91,7 +161,8 @@ export function AccountActivityHistory({ account, accounts, token, queryKey, onC
   const sourceLabel = deletingTransfer && accounts.find(({ id }) => id === deletingTransfer.sourceAccountId)?.label;
   const destinationLabel = deletingTransfer && accounts.find(({ id }) => id === deletingTransfer.destinationAccountId)?.label;
 
-  const entries = history.data && [...history.data.transactions, ...(history.data.transfers ?? [])]
+  const visibleHistory = historyBlocked ? undefined : history.data;
+  const entries = visibleHistory && [...visibleHistory.transactions, ...(visibleHistory.transfers ?? [])]
     .sort((first, second) => second.date.localeCompare(first.date));
 
   function finishEditing(editor: HistoryEditor, saved?: Transaction | Transfer) {
@@ -103,26 +174,21 @@ export function AccountActivityHistory({ account, accounts, token, queryKey, onC
     }
     if ("accountId" in saved) {
       const destination = accounts.find(({ id }) => id === saved.accountId);
-      setNotice(destination && destination.id !== account.id
+      setNotice({ message: destination && destination.id !== account.id
         ? `Transaction moved to ${destination.label}.`
-        : "Transaction updated.");
+        : "Transaction updated." });
     } else {
-      setNotice("Transfer updated.");
+      setNotice({ message: "Transfer updated." });
     }
     heading.current?.focus();
   }
 
   return (
-    <section id="account-transaction-history" aria-labelledby={headingId} className="min-w-0 rounded-xl border border-line bg-surface p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 id={headingId} ref={heading} tabIndex={-1} className="text-lg font-semibold">Transaction history</h2>
-          <p className="mt-1 break-words text-sm text-muted">{account.label}</p>
-        </div>
-        <Button variant="outline" onClick={onClose}>Close history</Button>
-      </div>
-      <form className="mt-4 grid gap-3" aria-label="Filter transaction history" onSubmit={handleSubmit(applyFilters)} noValidate>
-        <div className="grid gap-3 sm:grid-cols-2">
+    <section aria-labelledby={headingId} className="min-w-0 rounded-xl border border-line bg-surface p-5">
+      <h3 ref={heading} tabIndex={-1} className="text-base font-semibold [overflow-wrap:anywhere]">{account.label}</h3>
+      <form className="mt-4 grid gap-3" aria-label="Filter transaction history"
+        onSubmit={handleSubmit((nextFilters) => onRequestHistoryAction(() => applyFilters(nextFilters)))} noValidate>
+        <div className="grid gap-3 min-[390px]:grid-cols-2 lg:grid-cols-4">
           <FormField label="Filter by type" error={errors.type?.message}>
             {(attributes) => (
               <select {...attributes} {...register("type", {
@@ -154,106 +220,137 @@ export function AccountActivityHistory({ account, accounts, token, queryKey, onC
           </FormField>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" type="submit">Apply filters</Button>
+          <Button ref={applyButton} variant="outline" type="submit" disabled={correctionSaving}>Apply filters</Button>
           {Object.keys(filters).length > 0 && (
-            <Button variant="outline" onClick={() => {
+            <Button variant="outline" disabled={correctionSaving} onClick={() => onRequestHistoryAction(() => {
               reset(emptyFilters);
               applyFilters({});
-            }}>Clear filters</Button>
+              applyButton.current?.focus();
+            })}>Clear filters</Button>
           )}
         </div>
       </form>
-      {history.isPending && <p role="status" className="mt-4 text-sm text-muted">Loading transactions…</p>}
-      {history.isError && (
+      {historyLoading && <p role="status" className="mt-4 text-sm text-muted">Loading transactions…</p>}
+      {history.isError && !historyLoading && (
         <div className="mt-4">
           <p role="alert" className="text-sm text-danger">
-            {isAccessError(history.error)
+            {accessDenied
               ? "Your session no longer has access. Sign out and try again."
-              : history.error instanceof TransactionApiError && history.error.status === 404
+              : unavailable
                 ? "This financial account is no longer available."
                 : "FinScope couldn’t load the transaction history."}
           </p>
-          {!isAccessError(history.error) && !(history.error instanceof TransactionApiError && history.error.status === 404)
-            && <Button variant="outline" className="mt-3" onClick={() => void history.refetch()}>Try again</Button>}
+          {!historyBlocked
+            && <Button variant="outline" className="mt-3" onClick={() => {
+              heading.current?.focus();
+              void history.refetch();
+            }}>Try again</Button>}
         </div>
       )}
-      {notice && <p role="status" className="mt-4 text-sm text-positive">{notice}</p>}
+      {!historyBlocked && notice && <p role={notice.error ? "alert" : "status"}
+        className={`mt-4 text-sm ${notice.error ? "text-danger" : "text-positive"}`}>{notice.message}</p>}
       {entries?.length === 0 && (
         <p className="mt-4 border-t border-line pt-4 text-sm text-muted">
           {Object.keys(filters).length ? "No transactions match these filters." : "No transactions recorded for this account."}
         </p>
       )}
       {entries && entries.length > 0 && (
-        <ul className="mt-4 divide-y divide-line border-t border-line">
-          {entries.map((entry) => {
-            const isTransfer = "direction" in entry;
-            const kind = isTransfer ? "transfer" : "transaction";
-            const editing = editor?.kind === kind && editor.id === entry.id;
-            const credit = isTransfer ? entry.direction === "incoming" : entry.type === "income";
-            const description = !isTransfer && entry.description;
-            let label: string;
-            let typeLabel: string;
-            if (isTransfer) {
-              const otherAccountId = credit ? entry.sourceAccountId : entry.destinationAccountId;
-              const otherAccount = accounts.find(({ id }) => id === otherAccountId);
-              label = otherAccount ? `Transfer ${credit ? "from" : "to"} ${otherAccount.label}` : "Cash transfer";
-              typeLabel = credit ? "Incoming transfer" : "Outgoing transfer";
-            } else {
-              label = entry.category;
-              typeLabel = credit ? "Income" : "Expense";
-            }
-            const editLabel = isTransfer ? typeLabel.toLowerCase() : `${entry.category} transaction`;
-            return (
-              <li key={`${kind}-${entry.id}`} className="py-4 last:pb-0">
-                <div className="grid items-start gap-x-4 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto]">
-                  <div className="min-w-0">
-                    <p className="font-semibold break-words">{label}</p>
-                    <p className="mt-1 text-sm text-muted">
-                      <time dateTime={entry.date}>{formatDate(entry.date)}</time> · {typeLabel}
-                    </p>
-                    {description && <p className="mt-2 whitespace-pre-wrap break-words text-sm">{description}</p>}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                    <span className={`font-semibold tabular-nums ${credit ? "text-positive" : "text-danger"}`}>
-                      {credit ? "+" : "−"}{formatSgd(entry.amount)}
-                    </span>
-                    <Button variant="outline" id={`edit-${kind}-${entry.id}`}
-                      aria-label={`Edit ${editLabel} on ${formatDate(entry.date)}`} aria-expanded={editing}
-                      onClick={() => {
-                        if (editing) return;
-                        setNotice("");
-                        changeEditor({ kind, id: entry.id });
-                      }}
-                    >Edit</Button>
-                    <Button variant="outline" disabled={editing}
-                      aria-label={`Delete ${editLabel} on ${formatDate(entry.date)}`}
-                      onClick={() => {
-                        removal.reset();
-                        setNotice("");
-                        setDeleting(entry);
-                      }}
-                    >Delete</Button>
-                  </div>
-                </div>
-                {editing && (isTransfer
-                  ? <TransferForm accounts={accounts} token={token} queryKey={queryKey}
-                    transfer={entry} onCancel={() => finishEditing(editor)}
-                    onCorrected={(saved) => finishEditing(editor, saved)} />
-                  : <TransactionForm accounts={accounts} token={token} queryKey={queryKey}
-                    transaction={entry} onCancel={() => finishEditing(editor)}
-                    onCorrected={(saved) => finishEditing(editor, saved)} />
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        <div className="history-table-container mt-5 rounded-lg border border-line">
+          <table role="table" aria-labelledby={headingId} className="ui-table history-table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th scope="col" role="columnheader" className="history-date">Date</th>
+                <th scope="col" role="columnheader">Activity</th>
+                <th scope="col" role="columnheader" className="history-amount">Amount</th>
+                <th scope="col" role="columnheader" className="history-actions">Actions</th>
+              </tr>
+            </thead>
+            <tbody role="rowgroup">
+              {entries.map((entry) => {
+                const isTransfer = "direction" in entry;
+                const kind = isTransfer ? "transfer" : "transaction";
+                const editing = editor?.kind === kind && editor.id === entry.id;
+                const credit = isTransfer ? entry.direction === "incoming" : entry.type === "income";
+                const description = !isTransfer && entry.description;
+                let label: string;
+                let typeLabel: string;
+                if (isTransfer) {
+                  const otherAccountId = credit ? entry.sourceAccountId : entry.destinationAccountId;
+                  const otherAccount = accounts.find(({ id }) => id === otherAccountId);
+                  label = otherAccount ? `Transfer ${credit ? "from" : "to"} ${otherAccount.label}` : "Cash transfer";
+                  typeLabel = credit ? "Incoming transfer" : "Outgoing transfer";
+                } else {
+                  label = entry.category;
+                  typeLabel = credit ? "Income" : "Expense";
+                }
+                const editLabel = isTransfer ? typeLabel.toLowerCase() : `${entry.category} transaction`;
+                const dateLabel = formatDate(entry.date);
+                return (
+                  <Fragment key={`${kind}-${entry.id}`}>
+                    <tr role="row">
+                      <td role="cell" className="text-muted"><time dateTime={entry.date}>{dateLabel}</time></td>
+                      <td role="cell">
+                        <p className="font-semibold">{label}</p>
+                        <p className="text-sm text-muted">{typeLabel}</p>
+                        {description && <p className="mt-1 whitespace-pre-wrap text-sm">{description}</p>}
+                      </td>
+                      <td role="cell" className={`history-amount font-semibold tabular-nums ${credit ? "text-positive" : "text-danger"}`}>
+                        {credit ? "+" : "−"}{formatSgd(entry.amount)}
+                      </td>
+                      <td role="cell">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button variant="outline" id={`edit-${kind}-${entry.id}`}
+                            aria-label={`Edit ${editLabel} on ${dateLabel}`} aria-expanded={editing}
+                            disabled={correctionSaving}
+                            onClick={() => {
+                              if (editing) return;
+                              onRequestHistoryAction(() => {
+                                setNotice(undefined);
+                                changeEditor({ kind, id: entry.id });
+                              });
+                            }}
+                          >Edit</Button>
+                          <Button variant="outline" disabled={editing}
+                            aria-label={`Delete ${editLabel} on ${dateLabel}`}
+                            onClick={() => {
+                              removal.reset();
+                              setNotice(undefined);
+                              setDeleting(entry);
+                            }}
+                          >Delete</Button>
+                        </div>
+                      </td>
+                    </tr>
+                    {editing && (
+                      <tr role="row">
+                        <td role="cell" colSpan={4}>
+                          {isTransfer
+                            ? <TransferForm accounts={accounts} token={token} queryKey={queryKey}
+                              transfer={entry} onCancel={() => onRequestHistoryAction(() => finishEditing(editor))}
+                              onStatusChange={onCorrectionStatusChange}
+                              onAccessDenied={reportCorrectionDenial}
+                              onCorrected={(saved) => finishEditing(editor, saved)} />
+                            : <TransactionForm accounts={accounts} token={token} queryKey={queryKey}
+                              transaction={entry} onCancel={() => onRequestHistoryAction(() => finishEditing(editor))}
+                              onStatusChange={onCorrectionStatusChange}
+                              onAccessDenied={reportCorrectionDenial}
+                              onCorrected={(saved) => finishEditing(editor, saved)} />}
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
       <dialog ref={deleteDialog} aria-labelledby={deleteTitle} aria-describedby={deleting ? deleteDescription : undefined}
         className="ui-dialog"
         onCancel={(event) => { if (removal.isPending) event.preventDefault(); }}
         onClose={() => setDeleting(undefined)}>
         <h3 id={deleteTitle} className="font-semibold">Delete {deletingTransfer ? "transfer" : "transaction"}?</h3>
-        {deleting && (
+        {!historyBlocked && deleting && (
           <p id={deleteDescription} className="my-3 break-words text-sm">
             {"direction" in deleting
               ? <>Remove the {formatSgd(deleting.amount)} transfer on {formatDate(deleting.date)} from both histories.
@@ -262,17 +359,15 @@ export function AccountActivityHistory({ account, accounts, token, queryKey, onC
           </p>
         )}
         {removal.isError && <p role="alert" className="mb-3 text-sm text-danger">
-          {isAccessError(removal.error)
-            ? "Your session no longer has access. Sign out and try again."
-            : removal.error instanceof ActivityFundingError && removal.error.fundingError
-              ? removal.error.fundingError
-              : removal.error instanceof ApiError && removal.error.status === 404
-                ? "This entry is no longer available."
-                : "FinScope couldn’t confirm the deletion. Check the account history before trying again."}
+          {removal.error instanceof ActivityFundingError && removal.error.fundingError
+            ? removal.error.fundingError
+            : removal.error instanceof ApiError && removal.error.status === 404
+              ? "This entry is no longer available."
+              : "FinScope couldn’t confirm the deletion. Check the account history before trying again."}
         </p>}
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" autoFocus disabled={removal.isPending} onClick={() => deleteDialog.current?.close()}>Cancel</Button>
-          <Button disabled={removal.isPending || !deleting ||
+          <Button disabled={historyBlocked || removal.isPending || !deleting ||
             (removal.error instanceof ApiError && removal.error.status === 404)}
             onClick={() => { if (deleting) removal.mutate(deleting); }}>
             {removal.isPending ? "Deleting…" : deletingTransfer ? "Delete transfer" : "Delete transaction"}
