@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "description": "FinScope build board",
+  "project": {
+    "owner": "lQingRu",
+    "title": "Finscope board",
+    "number": 1
+  },
+  "worker_backend": "workflow",
+  "host": "claude",
+  "model_tier": "medium",
+  "target": {
+    "type": "repo",
+    "url": null
+  },
+  "repo": {
+    "path": ".",
+    "remote": "https://github.com/lQingRu/finscope"
+  },
+  "base_branch": "staging",
+  "timezone": "Asia/Singapore",
+  "columns": ["Backlog", "Ready", "Building", "QA", "Review", "Blocked", "Done"],
+  "labels": ["qa", "bug", "feature"],
+  "paths": {
+    "project_md": "docs/super-board/PROJECT.md",
+    "pre_flight_md": "docs/super-board/pre-flight.md",
+    "runs_dir": "docs/super-board/runs"
+  },
+  "human_approves_merge": false,
+  "merge_policy": {
+    "default": "auto",
+    "auto_max_lines": 400,
+    "allow_auto_on_production": false,
+    "always_human": {
+      "money": {
+        "labels": ["money", "payments", "billing", "pricing"],
+        "paths": ["**/billing/**", "**/payments/**", "**/stripe/**", "**/checkout/**"],
+        "keywords": ["stripe.", "payment_intent", "price_id", "invoice.create"]
+      },
+      "auth": {
+        "labels": ["auth", "security"],
+        "paths": [
+          "**/auth/**",
+          "**/authz/**",
+          "**/permissions/**",
+          "apps/api/src/infrastructure/supabase-owner-auth.ts",
+          "apps/api/src/app/workspace.plugin.ts"
+        ],
+        "keywords": ["jwt.sign", "bcrypt", "password_hash", "service_role"]
+      },
+      "schema": {
+        "labels": ["schema", "destructive"],
+        "paths": [],
+        "keywords": ["drop table", "drop column", "truncate table", "rename column", "drop schema"]
+      }
+    }
+  },
+  "migrations": {
+    "globs": ["apps/api/drizzle/**"],
+    "allowed_envs": ["test", "staging"],
+    "target_env": "staging",
+    "commands": {
+      "test": "-",
+      "staging": "-"
+    },
+    "human_steps": []
+  },
+  "verify_commands": [
+    "pnpm install --frozen-lockfile && cid=$(docker run -d --rm -e POSTGRES_DB=finscope -e POSTGRES_USER=finscope -e POSTGRES_PASSWORD=finscope -p 127.0.0.1::5432 postgres:17-bookworm) && trap 'docker stop \"$cid\" >/dev/null' EXIT && left=60 && until docker exec \"$cid\" pg_isready -q -h 127.0.0.1 -U finscope -d finscope; do left=$((left-1)); [ \"$left\" -gt 0 ] || exit 1; sleep 1; done && port=$(docker port \"$cid\" 5432/tcp | cut -d: -f2) && FINSCOPE_TEST_DATABASE_URL=\"postgresql://finscope:finscope@127.0.0.1:$port/finscope\" pnpm check && pnpm build"
+  ],
+  "collect": {
+    "sources": ["github"],
+    "window_days": 14
+  },
+  "notifications": {
+    "channel": "session",
+    "bot_identity": "lQingRu"
+  }
+}
