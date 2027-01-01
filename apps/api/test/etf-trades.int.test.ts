@@ -388,3 +388,32 @@ test("brokerage and portfolio cash balances retain the full precision of fractio
   assert.equal(portfolio.statusCode, 200, portfolio.body);
   assert.equal(portfolio.json().knownSubtotal, "2004.2499999999999999");
 });
+
+test("issue 6 checklist: a sale of 5 units at SGD 65 with a SGD 1 fee realises SGD 48 and leaves the holding and cash consistent", {
+  skip: !databaseUrl,
+}, async ({ onTestFinished }) => {
+  const workspace = await startWorkspace(onTestFinished);
+  const accountId = await workspace.openAccount();
+  await workspace.trade(accountId);
+  await workspace.trade(accountId, { executionPrice: "60" });
+
+  const sold = await workspace.trade(accountId, { type: "sell", quantity: "5", executionPrice: "65", fee: "1" });
+  assert.equal(sold.grossAmount, "325.00");
+  assert.equal(sold.cashMovement, "324.00");
+  assert.equal(sold.realisedPnl, "48.00");
+
+  const { holdings: [holding], trades } = await workspace.holdings(accountId);
+  assert.equal(holding.units, "15");
+  assert.equal(holding.costBasis, "828.00");
+  assert.equal(holding.averageCost, "55.20");
+  assert.equal(holding.fees, "5.00");
+  const saved = trades.find(({ id }: { id: string }) => id === sold.id);
+  assert.equal(saved.type, "sell");
+  assert.equal(saved.cashMovement, "324.00");
+  assert.equal(saved.realisedPnl, "48.00");
+
+  const { summary, accounts } = await workspace.overview();
+  assert.equal(accounts.find(({ id }: { id: string }) => id === accountId).balance, "1220.00");
+  assert.equal(summary.expenses, "0.00");
+  assert.equal(summary.income, "0.00");
+});
