@@ -3,12 +3,12 @@ import type { VariantProps } from "class-variance-authority";
 import type { ComponentProps } from "react";
 
 // Based on the shadcn/ui Button, with the workspace button styles.
-const buttonVariants = cva(
+export const buttonVariants = cva(
   "ui-button",
   {
     variants: {
       variant: {
-        default: "bg-accent text-on-accent enabled:hover:bg-accent-hover",
+        default: "bg-accent text-on-accent not-disabled:hover:bg-accent-hover",
         outline: "border border-control bg-surface text-ink enabled:hover:bg-surface-muted",
       },
     },

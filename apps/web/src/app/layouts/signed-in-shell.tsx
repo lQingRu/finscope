@@ -36,6 +36,13 @@ function PrimaryNavigation({ onNavigate }: { onNavigate?: () => void }) {
         </svg>
         <span className="primary-link-label">Accounts</span>
       </Link>
+      <Link to="/transactions" activeOptions={{ exact: true, includeSearch: false }}
+        activeProps={{ "aria-current": "page" }} className="primary-link" onClick={onNavigate}>
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 7h15m-4-4 4 4-4 4M20 17H5m4-4-4 4 4 4" />
+        </svg>
+        <span className="primary-link-label">Transactions</span>
+      </Link>
     </nav>
   );
 }

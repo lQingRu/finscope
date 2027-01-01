@@ -14,6 +14,7 @@ import { isAccessError } from "../../../shared/lib/api-error";
 import { Button } from "../../../shared/ui/button";
 import { FormField } from "../../../shared/ui/form-field";
 import { ActivityFundingError, saveTransaction, TransactionApiError } from "../api/activity-api";
+import { activityHistoryQueryKey, discardHistoryCache } from "../api/history-cache";
 import { useSingaporeToday } from "../../../shared/hooks/use-singapore-today";
 
 const transactionFields = ["accountId", "type", "amount", "date", "category", "description"] as const;
@@ -30,12 +31,13 @@ type TransactionFormProps = {
   token: string;
   queryKey: readonly string[];
   onStatusChange?: (dirty: boolean, saving: boolean) => void;
+  onAccessDenied?: () => void;
 } & (
   | { transaction?: undefined; onCancel: () => void; onCorrected?: never; onRecorded: () => void }
   | { transaction: Transaction; onCancel: () => void; onCorrected: (saved: Transaction) => void; onRecorded?: never }
 );
 
-export function TransactionForm({ accounts, token, queryKey, transaction, onCancel, onCorrected, onRecorded, onStatusChange }: TransactionFormProps) {
+export function TransactionForm({ accounts, token, queryKey, transaction, onCancel, onCorrected, onRecorded, onStatusChange, onAccessDenied }: TransactionFormProps) {
   const client = useQueryClient();
   const id = useId();
   const { today } = useSingaporeToday();
@@ -94,7 +96,12 @@ export function TransactionForm({ accounts, token, queryKey, transaction, onCanc
         }
         if (firstField) requestAnimationFrame(() => setFocus(firstField));
       }
-      if (isAccessError(error) || (error instanceof TransactionApiError && [400, 404].includes(error.status))) {
+      const accessDenied = isAccessError(error);
+      if (accessDenied) {
+        onAccessDenied?.();
+        discardHistoryCache(client, activityHistoryQueryKey(queryKey));
+      }
+      if (accessDenied || (error instanceof TransactionApiError && [400, 404].includes(error.status))) {
         await client.invalidateQueries({ queryKey });
       }
     },

@@ -10,6 +10,7 @@ import { isAccessError } from "../../../shared/lib/api-error";
 import { Button } from "../../../shared/ui/button";
 import { FormField } from "../../../shared/ui/form-field";
 import { ActivityFundingError, saveTransfer, TransferApiError } from "../api/activity-api";
+import { activityHistoryQueryKey, discardHistoryCache } from "../api/history-cache";
 
 const editableFields = [...transferAccountFields, "amount", "date"] as const;
 const accountSelectors = [
@@ -32,13 +33,14 @@ type TransferFormProps = {
   token: string;
   queryKey: readonly string[];
   onStatusChange?: (dirty: boolean, saving: boolean) => void;
+  onAccessDenied?: () => void;
   onCancel: () => void;
 } & (
   | { transfer?: undefined; onCorrected?: never; onRecorded: () => void }
   | { transfer: Transfer; onCorrected: (saved: Transfer) => void; onRecorded?: never }
 );
 
-export function TransferForm({ accounts, token, queryKey, transfer, onCancel, onCorrected, onRecorded, onStatusChange }: TransferFormProps) {
+export function TransferForm({ accounts, token, queryKey, transfer, onCancel, onCorrected, onRecorded, onStatusChange, onAccessDenied }: TransferFormProps) {
   const client = useQueryClient();
   const id = useId();
   const { register, handleSubmit, setError, setFocus, watch, formState: { errors, isDirty } } = useForm<TransferInput>({
@@ -82,7 +84,12 @@ export function TransferForm({ accounts, token, queryKey, transfer, onCancel, on
         }
         if (firstField) requestAnimationFrame(() => setFocus(firstField));
       }
-      if (isAccessError(error) || (error instanceof TransferApiError && [400, 404].includes(error.status))) {
+      const accessDenied = isAccessError(error);
+      if (accessDenied) {
+        onAccessDenied?.();
+        discardHistoryCache(client, activityHistoryQueryKey(queryKey));
+      }
+      if (accessDenied || (error instanceof TransferApiError && [400, 404].includes(error.status))) {
         await client.invalidateQueries({ queryKey });
       }
     },

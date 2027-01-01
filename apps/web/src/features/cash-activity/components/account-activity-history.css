@@ -1,0 +1,22 @@
+.history-table-container {
+  container: history / inline-size;
+}
+
+.history-table > tbody > tr {
+  gap: var(--ui-gap-2);
+}
+
+@container history (min-width: 43rem) {
+  .history-table .history-date {
+    inline-size: 7.5rem;
+  }
+
+  .history-table .history-actions {
+    inline-size: 11rem;
+  }
+
+  .history-table > :is(thead, tbody) > tr > .history-amount {
+    inline-size: 14.5rem;
+    text-align: end;
+  }
+}
