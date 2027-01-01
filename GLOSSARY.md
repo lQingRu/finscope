@@ -10,6 +10,14 @@ FinScope brings a person's financial records together so they can understand the
 
 **Current cash balance** — The cash held across tracked bank and brokerage accounts after all recorded activity.
 
+**Expense** — A single instance of spending, dated when it happened. A month's total for a category is a summary of expenses, not an expense.
+
+**Regular expense** — A recurring monthly or annual commitment, such as a phone plan or an insurance premium.
+
+**Variable expense** — An expense that is not a payment of a regular expense.
+
+**Need or Want** — Whether a particular expense was necessary or discretionary. Expenses in the same category can differ.
+
 **Reporting period** — The inclusive date range used to report everyday income, expenses and net cashflow on the Overview.
 
 **Realised profit or loss** — The difference between the proceeds of a sale and the cost attributed to the units sold.
