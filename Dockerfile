@@ -7,14 +7,16 @@ COPY apps/web/package.json apps/web/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 
 FROM workspace AS build
+ENV SKIP_HUSKY_INSTALL=1
 RUN pnpm install --frozen-lockfile --filter '@finscope/api...'
 COPY apps/api/tsconfig*.json apps/api/
 COPY apps/api/src apps/api/src
 COPY packages/contracts/*.ts packages/contracts/
-RUN HUSKY=0 pnpm --filter @finscope/api build
+RUN pnpm --filter @finscope/api build
 
 FROM workspace AS dependencies
-RUN HUSKY=0 pnpm install --frozen-lockfile --prod --filter '@finscope/api...'
+ENV SKIP_HUSKY_INSTALL=1
+RUN pnpm install --frozen-lockfile --prod --filter '@finscope/api...'
 
 FROM node:26-bookworm-slim AS runtime
 ENV NODE_ENV=production
