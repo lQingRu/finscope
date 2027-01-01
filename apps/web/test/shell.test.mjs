@@ -1513,7 +1513,7 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 375, height: 667
         if (input.quantity !== "5") {
           return route.fulfill({ status: 409, json: {
             status: "insufficient_units", shortfall: "5",
-            message: "Sale of EXAMPLE on 2026-11-03 exceeds available units by 5.",
+            message: `Sale of EXAMPLE on ${input.date} exceeds available units by 5.`,
           } });
         }
         const sale = trade("22", "sell", "5", "65.00", "1.00", "325.00", "324.00", "48.00");
@@ -1545,6 +1545,7 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 375, height: 667
     await dialog.getByRole("alert").getByText("exceeds available units by 5.").waitFor();
     assert.equal(await fitsViewport(), true);
     await expectMetrics(summary, [["Units", "20"], ["Remaining cost basis", "SGD 1,104.00"]]);
+    await page.locator("#main-content, main").first().getByText("SGD 896.00", { exact: true }).first().waitFor({ state: "attached" });
 
     await dialog.getByLabel("Quantity").fill("5");
     await dialog.getByRole("button", { name: "Record trade", exact: true }).click();
