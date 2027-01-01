@@ -407,7 +407,10 @@ test("issue 6 checklist: a sale of 5 units at SGD 65 with a SGD 1 fee realises S
   assert.equal(holding.costBasis, "828.00");
   assert.equal(holding.averageCost, "55.20");
   assert.equal(holding.fees, "5.00");
-  assert.equal(trades.find(({ id }: { id: string }) => id === sold.id).type, "sell");
+  const saved = trades.find(({ id }: { id: string }) => id === sold.id);
+  assert.equal(saved.type, "sell");
+  assert.equal(saved.cashMovement, "324.00");
+  assert.equal(saved.realisedPnl, "48.00");
 
   const { summary, accounts } = await workspace.overview();
   assert.equal(accounts.find(({ id }: { id: string }) => id === accountId).balance, "1220.00");

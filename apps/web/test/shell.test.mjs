@@ -1484,6 +1484,86 @@ test("records an ETF trade without leaving Overview and links to the saved accou
   assert.equal(new URL(page.url()).searchParams.get("holdings"), brokerageAccount.id);
 });
 
+for (const viewport of [{ width: 1920, height: 1080 }, { width: 375, height: 667 }]) {
+  test(`records an ETF sale at ${viewport.width}px and shows its proceeds, realised profit and shortfall`, async (t) => {
+    const security = { ticker: "EXAMPLE", exchange: "", currency: "SGD" };
+    const trade = (id, type, quantity, executionPrice, fee, grossAmount, cashMovement, realisedPnl) => ({
+      ...security, accountId: brokerageAccount.id, id: `50000000-0000-4000-8000-0000000000${id}`,
+      type, date: "2026-11-02", quantity, executionPrice, fee, grossAmount, cashMovement, realisedPnl,
+      purpose: "", strategy: "", tags: [], notes: "", canChangeFinancialDetails: true,
+    });
+    const holding = (units, costBasis, fees, realisedPnl) => ({
+      ...security, units, costBasis, averageCost: "55.20", fees, realisedPnl,
+      valuation: "awaiting_price", marketValue: null, unrealisedPnl: null,
+    });
+    let ledger = {
+      holdings: [holding("20", "1104.00", "4.00", "0.00")],
+      trades: [
+        trade("21", "buy", "10", "60.00", "2.00", "600.00", "-602.00", null),
+        trade("20", "buy", "10", "50.00", "2.00", "500.00", "-502.00", null),
+      ],
+    };
+    const page = await openWorkspace(t, {
+      viewport, path: `/accounts?holdings=${brokerageAccount.id}`,
+      accounts: [{ ...brokerageAccount, balance: "896.00" }],
+      write: async (route, records) => {
+        const input = route.request().postDataJSON();
+        assert.equal(new URL(route.request().url()).pathname, "/etf-trades");
+        assert.equal(input.type, "sell");
+        if (input.quantity !== "5") {
+          return route.fulfill({ status: 409, json: {
+            status: "insufficient_units", shortfall: "5",
+            message: "Sale of EXAMPLE on 2026-11-03 exceeds available units by 5.",
+          } });
+        }
+        const sale = trade("22", "sell", "5", "65.00", "1.00", "325.00", "324.00", "48.00");
+        ledger = { holdings: [holding("15", "828.00", "5.00", "48.00")], trades: [sale, ...ledger.trades] };
+        records[0] = { ...records[0], balance: "1220.00" };
+        return route.fulfill({ status: 201, json: sale });
+      },
+      beforeGoto: (page) => page.route(`${apiOrigin}/financial-accounts/*/holdings`,
+        (route) => route.fulfill({ json: ledger })),
+    });
+    const holdings = page.locator("#brokerage-holdings");
+    const summary = holdings.locator("article > dl");
+    const metric = (scope, label) => scope.getByText(label, { exact: true }).locator("xpath=following-sibling::dd");
+    const expectMetrics = async (scope, expected) => {
+      for (const [label, value] of expected) await metric(scope, label).getByText(value, { exact: true }).waitFor();
+    };
+    const fitsViewport = () => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+
+    await expectMetrics(summary, [["Units", "20"]]);
+    await page.getByRole("button", { name: "Quick actions" }).press("Enter");
+    await page.getByRole("button", { name: "Record an ETF trade" }).click();
+    const dialog = page.getByRole("dialog", { name: "Record an ETF trade" });
+    await dialog.getByLabel("ETF ticker").fill("EXAMPLE");
+    await dialog.getByLabel("Trade type").selectOption("sell");
+    await dialog.getByLabel("Quantity").fill("25");
+    await dialog.getByLabel("Execution price per unit (SGD)").fill("65");
+    await dialog.getByLabel("Fee (SGD)").fill("1");
+    await dialog.getByRole("button", { name: "Record trade", exact: true }).click();
+    await dialog.getByRole("alert").getByText("exceeds available units by 5.").waitFor();
+    assert.equal(await fitsViewport(), true);
+    await expectMetrics(summary, [["Units", "20"], ["Remaining cost basis", "SGD 1,104.00"]]);
+
+    await dialog.getByLabel("Quantity").fill("5");
+    await dialog.getByRole("button", { name: "Record trade", exact: true }).click();
+    await page.getByRole("status").filter({ hasText: "EXAMPLE sell recorded." }).waitFor();
+    await expectMetrics(summary, [
+      ["Units", "15"], ["Remaining cost basis", "SGD 828.00"], ["Total fees", "SGD 5.00"],
+      ["Realised P&L", "SGD 48.00"],
+    ]);
+    await page.getByRole("table", { name: "Financial accounts" }).getByText("SGD 1,220.00", { exact: true }).waitFor();
+    await holdings.getByText("Trades and cash movements").click();
+    const sale = holdings.getByRole("listitem").filter({ hasText: "Sell ·" });
+    await expectMetrics(sale, [
+      ["Execution price", "SGD 65.00"], ["Gross amount", "SGD 325.00"], ["Fee", "SGD 1.00"],
+      ["Brokerage cash movement", "SGD 324.00"], ["Realised P&L", "SGD 48.00"],
+    ]);
+    assert.equal(await fitsViewport(), true);
+  });
+}
+
 test("edits and deletes eligible accounts on the Accounts destination", async (t) => {
   const linked = { ...brokerageAccount, earliestActivityDate: "2026-06-01" };
   const page = await openWorkspace(t, {
