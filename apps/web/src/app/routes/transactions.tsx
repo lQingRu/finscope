@@ -1,10 +1,10 @@
-import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { Link, useBlocker } from '@tanstack/react-router';
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { AccountActivityHistory } from '../../features/cash-activity/components/account-activity-history';
 import type { LabeledAccount } from '../../features/financial-accounts/account-labels';
 import { Button, buttonVariants } from '../../shared/ui/button';
-import { FormField } from '../../shared/ui/form-field';
 import { StateMessage } from '../../shared/ui/state-message';
+import { AccountSelector, useAccountSelection } from './account-selection';
 
 export function Transactions({
   accountId,
@@ -19,22 +19,15 @@ export function Transactions({
   queryKey: readonly string[];
   refreshAccounts: () => void;
 }) {
-  const navigate = useNavigate({ from: '/transactions' });
+  const selection = useAccountSelection('/transactions', accountId, accounts);
+  const { account, soleAccountId } = selection;
   const headingId = useId();
-  const historyHeading = useRef<HTMLHeadingElement>(null);
-  const recoveryAccountId = useRef<string>(undefined);
   const discardDialog = useRef<HTMLDialogElement>(null);
   const discardTitle = useId();
   const discardDescription = useId();
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [pendingHistoryAction, setPendingHistoryAction] = useState<(() => void)>();
-  const soleAccountId = accounts.length === 1 ? accounts[0].id : undefined;
-  const defaultAccount =
-    accountId === undefined && accounts.length === 1 ? accounts[0] : undefined;
-  const defaultAccountId = defaultAccount?.id;
-  const account = defaultAccount ?? accounts.find(({ id }) => id === accountId);
-  const unavailable = accountId !== undefined && !account;
   const selectedAccountId = account?.id;
   const hasSelectedAccount = selectedAccountId !== undefined;
   const protectCorrection = hasSelectedAccount && (dirty || saving);
@@ -91,81 +84,39 @@ export function Transactions({
     else pendingHistoryAction?.();
   }
 
-  useEffect(() => {
-    if (defaultAccountId) {
-      void navigate({ search: { account: defaultAccountId }, replace: true });
-    }
-  }, [defaultAccountId, navigate]);
-
-  useEffect(() => {
-    if (selectedAccountId && recoveryAccountId.current === selectedAccountId) {
-      recoveryAccountId.current = undefined;
-      historyHeading.current?.focus();
-    }
-  }, [selectedAccountId]);
-
   return (
     <div className='min-w-0'>
       <h2 id={headingId} className='mb-3 text-lg font-semibold'>
         Transaction history
       </h2>
       <div className='grid min-w-0 gap-4'>
-        {(accounts.length !== 1 || unavailable) && (
-          <div className='ui-card min-w-0 p-5'>
-            {unavailable && (
-              <StateMessage kind='error' className='mb-3'>
-                This financial account is no longer available.
+        <AccountSelector
+          selection={selection}
+          label='Financial account'
+          unavailableMessage='This financial account is no longer available.'
+          empty={
+            <>
+              <StateMessage kind='empty'>
+                No financial accounts yet. Open an account to see its
+                transaction history.
               </StateMessage>
-            )}
-            {accounts.length === 0 ? (
-              <>
-                <StateMessage kind='empty'>
-                  No financial accounts yet. Open an account to see its
-                  transaction history.
-                </StateMessage>
-                <Link
-                  to='/accounts'
-                  search={{ open: true }}
-                  className={buttonVariants({ className: 'mt-3' })}
-                >
-                  Open your first financial account
-                </Link>
-              </>
-            ) : (
-              <FormField label='Financial account'>
-                {(attributes) => (
-                  <select
-                    {...attributes}
-                    value={account?.id ?? ''}
-                    onChange={(event) => {
-                      const nextAccountId = event.currentTarget.value;
-                      if (unavailable && accounts.length === 1) {
-                        recoveryAccountId.current = nextAccountId;
-                      }
-                      void navigate({ search: { account: nextAccountId } });
-                    }}
-                  >
-                    <option value='' disabled>
-                      Select a financial account
-                    </option>
-                    {accounts.map(({ id, label }) => (
-                      <option key={id} value={id}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </FormField>
-            )}
-          </div>
-        )}
+              <Link
+                to='/accounts'
+                search={{ open: true }}
+                className={buttonVariants({ className: 'mt-3' })}
+              >
+                Open your first financial account
+              </Link>
+            </>
+          }
+        />
         {account && (
           <AccountActivityHistory
             key={account.id}
             account={account}
             accounts={accounts}
             headingId={headingId}
-            headingRef={historyHeading}
+            headingRef={selection.headingRef}
             token={token}
             queryKey={queryKey}
             onCorrectionStatusChange={updateCorrectionStatus}

@@ -20,12 +20,7 @@ const defaultAccountType = "bank";
 
 type AccountFormContext = { token: string; queryKey: readonly string[] };
 
-type HoldingsControl = {
-  holdingsId?: string;
-  onHoldings: (accountId: string) => void;
-};
-
-function AccountRow({ account, token, queryKey, holdingsId, onHoldings }: AccountFormContext & HoldingsControl & { account: LabeledAccount<AccountWithBalance> }) {
+function AccountRow({ account, token, queryKey }: AccountFormContext & { account: LabeledAccount<AccountWithBalance> }) {
   const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState("");
   const editButton = useRef<HTMLButtonElement>(null);
@@ -72,10 +67,8 @@ function AccountRow({ account, token, queryKey, holdingsId, onHoldings }: Accoun
             <Link to="/transactions" search={{ account: account.id }} aria-label={`View history for ${account.label}`}
               className="ui-button border border-control bg-surface text-ink hover:bg-surface-muted">View history</Link>
             {account.type === "brokerage" && (
-              <Button id={`holdings-${account.id}`} variant="outline" aria-label={`View holdings for ${account.label}`}
-                aria-expanded={holdingsId === account.id}
-                aria-controls={holdingsId === account.id ? "brokerage-holdings" : undefined}
-                onClick={() => onHoldings(account.id)}>View holdings</Button>
+              <Link to="/investments" search={{ account: account.id }} aria-label={`View holdings for ${account.label}`}
+                className="ui-button border border-control bg-surface text-ink hover:bg-surface-muted">View holdings</Link>
             )}
             <Button
               ref={editButton}
@@ -136,7 +129,7 @@ function AccountRow({ account, token, queryKey, holdingsId, onHoldings }: Accoun
   );
 }
 
-export function AccountList({ accounts, token, queryKey, holdingsId, onHoldings, onOpenAccount }: AccountFormContext & HoldingsControl & {
+export function AccountList({ accounts, token, queryKey, onOpenAccount }: AccountFormContext & {
   accounts: LabeledAccount<AccountWithBalance>[];
   onOpenAccount: () => void;
 }) {
@@ -160,8 +153,7 @@ export function AccountList({ accounts, token, queryKey, holdingsId, onHoldings,
             </thead>
             <tbody role="rowgroup">
               {accounts.map((account) => (
-                <AccountRow key={account.id} account={account} token={token} queryKey={queryKey}
-                  holdingsId={holdingsId} onHoldings={onHoldings} />
+                <AccountRow key={account.id} account={account} token={token} queryKey={queryKey} />
               ))}
             </tbody>
           </table>

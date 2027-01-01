@@ -3,19 +3,20 @@ import type { Session } from "@supabase/supabase-js";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useMatch, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { activityHistoryQueryKey, discardHistoryCache } from "../../features/cash-activity/api/history-cache";
+import { activityHistoryQueryKey } from "../../features/cash-activity/api/history-cache";
 import { labelFinancialAccounts } from "../../features/financial-accounts/account-labels";
 import { listAccounts } from "../../features/financial-accounts/api/account-api";
 import { AccountForm, AccountList } from "../../features/financial-accounts/components/accounts";
-import { getPortfolioValuation } from "../../features/investments/api/etf-trade-api";
-import { BrokerageHoldings } from "../../features/investments/components/brokerage-holdings";
+import { getPortfolioValuation, holdingsQueryKey } from "../../features/investments/api/etf-trade-api";
 import { Overview } from "../../features/overview/overview";
 import { ApiError, isAccessError } from "../../shared/lib/api-error";
+import { discardCachedReads } from "../../shared/lib/discard-cached-reads";
 import { Button } from "../../shared/ui/button";
 import { StateMessage } from "../../shared/ui/state-message";
 import { SignedInShell } from "../layouts/signed-in-shell";
 import { QuickActions } from "../quick-actions";
 import { workspaceQueryKey } from "../workspace-query-key";
+import { Investments } from "./investments";
 import { Transactions } from "./transactions";
 
 export function Workspace({ session, signingOut, onSignOut, signOutError }: {
@@ -27,11 +28,12 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
   const [period, setPeriod] = useState<ReportingPeriod>();
   const accountsMatch = useMatch({ from: "/workspace/accounts", shouldThrow: false });
   const transactionsMatch = useMatch({ from: "/workspace/transactions", shouldThrow: false });
+  const investmentsMatch = useMatch({ from: "/workspace/investments", shouldThrow: false });
+  const isAccountScoped = Boolean(transactionsMatch || investmentsMatch);
   const navigate = useNavigate();
   const isAccounts = Boolean(accountsMatch);
-  const view = isAccounts ? "Accounts" : transactionsMatch ? "Transactions" : "Overview";
+  const view = isAccounts ? "Accounts" : transactionsMatch ? "Transactions" : investmentsMatch ? "Investments" : "Overview";
   const accountFormOpen = accountsMatch?.search.open === true;
-  const holdingsId = accountsMatch?.search.holdings;
   const [accountNotice, setAccountNotice] = useState("");
   const [activityNotice, setActivityNotice] = useState<{ message: string; holdings?: string }>();
   const previousView = useRef(view);
@@ -52,7 +54,8 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
         return await listAccounts(session.access_token, reportingPeriod, signal);
       } catch (error) {
         if (isAccessError(error)) {
-          discardHistoryCache(queryClient, activityHistoryQueryKey(queryKey));
+          discardCachedReads(queryClient, activityHistoryQueryKey(queryKey));
+          discardCachedReads(queryClient, holdingsQueryKey(queryKey));
           queryClient.setQueryData(requestKey, (cached) => cached === undefined ? undefined : null);
         }
         throw error;
@@ -75,7 +78,7 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
     error: signOutError,
   };
 
-  if (accounts.isPending || (transactionsMatch && accounts.isPlaceholderData)) {
+  if (accounts.isPending || (isAccountScoped && accounts.isPlaceholderData)) {
     return (
       <SignedInShell {...shell}>
         <StateMessage kind="loading" className="ui-card p-5">Loading your financial accounts…</StateMessage>
@@ -85,7 +88,7 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
 
   const accountData = accounts.data;
   const accountRefreshFailed = Boolean(
-    transactionsMatch && accountData && accounts.isRefetchError && !isAccessError(accounts.error),
+    isAccountScoped && accountData && accounts.isRefetchError && !isAccessError(accounts.error),
   );
   if (!accountData || (accounts.isError && !accountRefreshFailed)) {
     if (accounts.error instanceof ApiError && accounts.error.status === 403) {
@@ -119,7 +122,6 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
   }
 
   const ownedAccounts = labelFinancialAccounts(accountData.accounts);
-  const selectedBrokerage = ownedAccounts.find(({ id, type }) => id === holdingsId && type === "brokerage");
   const token = session.access_token;
 
   function openAccountForm() {
@@ -131,10 +133,6 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
     void navigate({ to: "/accounts", search: {}, replace: true }).then(() => {
       document.getElementById("open-account-action")?.focus();
     });
-  }
-
-  function showHoldings(id?: string) {
-    void navigate({ to: "/accounts", search: { holdings: id } });
   }
 
   const quickActions = (
@@ -158,7 +156,7 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <StateMessage kind="success">{activityNotice.message}</StateMessage>
           {activityNotice.holdings && (
-            <Link to="/accounts" search={{ holdings: activityNotice.holdings }} className="text-sm font-semibold text-accent underline">
+            <Link to="/investments" search={{ account: activityNotice.holdings }} className="text-sm font-semibold text-accent underline">
               View brokerage holdings
             </Link>
           )}
@@ -175,22 +173,14 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
         ) : (
           <div className="grid min-w-0 gap-6">
             {accountNotice && <StateMessage kind="success">{accountNotice}</StateMessage>}
-            <AccountList accounts={ownedAccounts} token={token} queryKey={queryKey} onOpenAccount={openAccountForm}
-              holdingsId={holdingsId} onHoldings={(id) => {
-                if (id === holdingsId) document.getElementById("brokerage-holdings-heading")?.focus();
-                else showHoldings(id);
-              }} />
-            {selectedBrokerage && (
-              <BrokerageHoldings key={`holdings-${selectedBrokerage.id}`} account={selectedBrokerage} token={token} queryKey={queryKey}
-                onClose={() => {
-                  showHoldings();
-                  document.getElementById(`holdings-${selectedBrokerage.id}`)?.focus();
-                }} />
-            )}
+            <AccountList accounts={ownedAccounts} token={token} queryKey={queryKey} onOpenAccount={openAccountForm} />
           </div>
         )
       ) : transactionsMatch ? (
         <Transactions accountId={transactionsMatch.search.account} accounts={ownedAccounts} token={token}
+          queryKey={queryKey} refreshAccounts={accounts.refetch} />
+      ) : investmentsMatch ? (
+        <Investments accountId={investmentsMatch.search.account} accounts={ownedAccounts} token={token}
           queryKey={queryKey} refreshAccounts={accounts.refetch} />
       ) : (
         <Overview
