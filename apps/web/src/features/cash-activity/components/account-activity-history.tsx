@@ -9,11 +9,12 @@ import { useForm } from "react-hook-form";
 import { z } from "zod";
 import type { LabeledAccount } from "../../financial-accounts/account-labels";
 import { ApiError, isAccessError } from "../../../shared/lib/api-error";
+import { discardCachedReads } from "../../../shared/lib/discard-cached-reads";
 import { Button } from "../../../shared/ui/button";
 import { formatDate, formatSgd } from "../../../shared/utils/financial-format";
 import { FormField } from "../../../shared/ui/form-field";
 import { ActivityFundingError, deleteActivity, listTransactions, TransactionApiError } from "../api/activity-api";
-import { activityHistoryQueryKey, discardHistoryCache } from "../api/history-cache";
+import { activityHistoryQueryKey } from "../api/history-cache";
 import { TransactionForm } from "./transaction-form";
 import { TransferForm } from "./transfer-form";
 import "./account-activity-history.css";
@@ -78,7 +79,7 @@ export function AccountActivityHistory({
       const accessDenied = isAccessError(error);
       if (accessDenied) {
         reportWriteDenial("FinScope couldn’t delete this entry because access was denied.");
-        discardHistoryCache(queryClient, historyKey);
+        discardCachedReads(queryClient, historyKey);
       }
       if (accessDenied || (error instanceof ApiError && error.status === 404)) {
         await queryClient.invalidateQueries({ queryKey });
@@ -94,7 +95,7 @@ export function AccountActivityHistory({
       } catch (error) {
         const accessDenied = isAccessError(error);
         if (accessDenied || isUnavailableHistory(error)) {
-          discardHistoryCache(queryClient, accessDenied ? historyKey : accountHistoryKey, requestKey);
+          discardCachedReads(queryClient, accessDenied ? historyKey : accountHistoryKey, requestKey);
         }
         throw error;
       }

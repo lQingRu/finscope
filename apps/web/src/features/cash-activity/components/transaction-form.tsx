@@ -14,7 +14,8 @@ import { isAccessError } from "../../../shared/lib/api-error";
 import { Button } from "../../../shared/ui/button";
 import { FormField } from "../../../shared/ui/form-field";
 import { ActivityFundingError, saveTransaction, TransactionApiError } from "../api/activity-api";
-import { activityHistoryQueryKey, discardHistoryCache } from "../api/history-cache";
+import { activityHistoryQueryKey } from "../api/history-cache";
+import { discardCachedReads } from "../../../shared/lib/discard-cached-reads";
 import { useSingaporeToday } from "../../../shared/hooks/use-singapore-today";
 
 const transactionFields = ["accountId", "type", "amount", "date", "category", "description"] as const;
@@ -99,7 +100,7 @@ export function TransactionForm({ accounts, token, queryKey, transaction, onCanc
       const accessDenied = isAccessError(error);
       if (accessDenied) {
         onAccessDenied?.();
-        discardHistoryCache(client, activityHistoryQueryKey(queryKey));
+        discardCachedReads(client, activityHistoryQueryKey(queryKey));
       }
       if (accessDenied || (error instanceof TransactionApiError && [400, 404].includes(error.status))) {
         await client.invalidateQueries({ queryKey });

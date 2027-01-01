@@ -1,4 +1,5 @@
 import { etfTradeResponses } from "@finscope/contracts/etf-trades";
+import type { QueryKey } from "@tanstack/react-query";
 import type { EtfTradeFieldErrors, EtfTradeInput } from "@finscope/contracts/etf-trades";
 import { apiUrl } from "../../../config/env";
 import { ApiError } from "../../../shared/lib/api-error";
@@ -19,6 +20,14 @@ async function throwTradeError(response: Response): Promise<never> {
     throw new EtfTradeApiError(409, undefined, body.data?.message);
   }
   throw new EtfTradeApiError(response.status);
+}
+
+export function holdingsQueryKey(workspaceKey: QueryKey) {
+  return [...workspaceKey, "holdings"];
+}
+
+export function isNotFound(error: unknown) {
+  return error instanceof EtfTradeApiError && error.status === 404;
 }
 
 export async function getBrokerageHoldings(token: string, accountId: string, signal: AbortSignal) {

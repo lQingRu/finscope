@@ -8,7 +8,7 @@ import { z } from "zod";
 import { isAccessError } from "../../../shared/lib/api-error";
 import type { LabeledAccount } from "../../financial-accounts/account-labels";
 import { Button } from "../../../shared/ui/button";
-import { EtfTradeApiError, saveEtfTrade } from "../api/etf-trade-api";
+import { EtfTradeApiError, isNotFound, saveEtfTrade } from "../api/etf-trade-api";
 import { FormField } from "../../../shared/ui/form-field";
 import { useSingaporeToday } from "../../../shared/hooks/use-singapore-today";
 
@@ -41,10 +41,11 @@ type TradeFormProps = {
   trade?: EtfTrade;
   onCancel: () => void;
   onSaved: (trade: EtfTrade) => void;
+  onUnavailable?: () => void;
   onStatusChange?: (dirty: boolean, saving: boolean) => void;
 };
 
-export function EtfTradeForm({ accounts, token, queryKey, trade, onCancel, onSaved, onStatusChange }: TradeFormProps) {
+export function EtfTradeForm({ accounts, token, queryKey, trade, onCancel, onSaved, onUnavailable, onStatusChange }: TradeFormProps) {
   const client = useQueryClient();
   const { today } = useSingaporeToday();
   const id = useId();
@@ -73,7 +74,9 @@ export function EtfTradeForm({ accounts, token, queryKey, trade, onCancel, onSav
       await client.invalidateQueries({ queryKey });
       onSaved(saved);
     },
-    onError: (error) => {
+    onError: async (error) => {
+      if (isNotFound(error)) onUnavailable?.();
+      if (isAccessError(error) || isNotFound(error)) await client.invalidateQueries({ queryKey });
       if (!(error instanceof EtfTradeApiError) || !error.fieldErrors) return;
       for (const [key, message] of Object.entries(error.fieldErrors)) {
         if (message) setError(key as keyof FormValues, { message });

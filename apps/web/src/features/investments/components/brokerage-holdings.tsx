@@ -1,12 +1,20 @@
 import type { EtfHolding, EtfTrade } from "@finscope/contracts/etf-trades";
+import type { AccountWithBalance } from "@finscope/contracts/financial-accounts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
+import type { RefObject } from "react";
 import { isAccessError } from "../../../shared/lib/api-error";
+import { discardCachedReads } from "../../../shared/lib/discard-cached-reads";
 import type { LabeledAccount } from "../../financial-accounts/account-labels";
 import { Button } from "../../../shared/ui/button";
-import { deleteEtfTrade, EtfTradeApiError, getBrokerageHoldings } from "../api/etf-trade-api";
+import { StateMessage } from "../../../shared/ui/state-message";
+import { deleteEtfTrade, EtfTradeApiError, getBrokerageHoldings, holdingsQueryKey, isNotFound } from "../api/etf-trade-api";
 import { EtfTradeForm } from "./etf-trade-form";
 import { formatDate, formatSgd, formatPreciseSgd } from "../../../shared/utils/financial-format";
+
+type Notice = { message: string; error?: true };
+
+const unavailableTrade: Notice = { message: "This trade is no longer available.", error: true };
 
 type HoldingProps = {
   account: LabeledAccount;
@@ -20,7 +28,7 @@ function securityName({ ticker, exchange }: Pick<EtfHolding, "ticker" | "exchang
 
 function Metrics({ entries }: { entries: Array<[string, string]> }) {
   return (
-    <dl className="grid min-w-0 grid-cols-2 gap-3 md:grid-cols-3">
+    <dl className="grid min-w-0 gap-3 min-[30rem]:grid-cols-2 md:grid-cols-3">
       {entries.map(([label, value]) => (
         <div key={label} className="min-w-0">
           <dt className="text-xs text-muted">{label}</dt>
@@ -31,9 +39,9 @@ function Metrics({ entries }: { entries: Array<[string, string]> }) {
   );
 }
 
-function TradeHistoryEntry({ account, token, queryKey, trade, onDeleted }: HoldingProps & {
+function TradeHistoryEntry({ account, token, queryKey, trade, onRemoved }: HoldingProps & {
   trade: EtfTrade;
-  onDeleted: () => void;
+  onRemoved: (notice: Notice) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState("");
@@ -46,7 +54,14 @@ function TradeHistoryEntry({ account, token, queryKey, trade, onDeleted }: Holdi
     onSuccess: async () => {
       dialog.current?.close();
       await client.invalidateQueries({ queryKey });
-      onDeleted();
+      onRemoved({ message: "Trade deleted." });
+    },
+    onError: async (error) => {
+      if (isNotFound(error)) {
+        dialog.current?.close();
+        onRemoved(unavailableTrade);
+      }
+      if (isAccessError(error) || isNotFound(error)) await client.invalidateQueries({ queryKey });
     },
   });
   const title = trade.type === "buy" ? "Buy" : "Sell";
@@ -96,7 +111,7 @@ function TradeHistoryEntry({ account, token, queryKey, trade, onDeleted }: Holdi
       </div>
       {editing && (
         <EtfTradeForm trade={trade} accounts={[account]} token={token} queryKey={queryKey}
-          onCancel={finishEditing} onSaved={() => { setNotice("Trade updated."); finishEditing(); }} />
+          onCancel={finishEditing} onUnavailable={() => onRemoved(unavailableTrade)} onSaved={() => { setNotice("Trade updated."); finishEditing(); }} />
       )}
       {notice && <p role="status" className="mt-3 text-sm text-positive">{notice}</p>}
       <dialog ref={dialog} aria-labelledby={deleteTitle}
@@ -118,35 +133,83 @@ function TradeHistoryEntry({ account, token, queryKey, trade, onDeleted }: Holdi
   );
 }
 
-export function BrokerageHoldings({ account, token, queryKey, onClose }: HoldingProps & { onClose: () => void }) {
-  const heading = useRef<HTMLHeadingElement>(null);
-  const [notice, setNotice] = useState("");
-  useEffect(() => { heading.current?.focus(); }, []);
-  const holdings = useQuery({
-    queryKey: [...queryKey, "holdings", account.id],
-    queryFn: ({ signal }) => getBrokerageHoldings(token, account.id, signal),
-    retry: (count, error) => !isAccessError(error) && count < 1,
+export function BrokerageHoldings({ account, headingId, headingRef: heading, token, queryKey, onAccountUnavailable }: HoldingProps & {
+  account: LabeledAccount<AccountWithBalance>;
+  headingId: string;
+  headingRef: RefObject<HTMLHeadingElement | null>;
+  onAccountUnavailable: () => void;
+}) {
+  const [notice, setNotice] = useState<Notice>();
+  const client = useQueryClient();
+  const holdingsKey = holdingsQueryKey(queryKey);
+  const holdings = useQuery<Awaited<ReturnType<typeof getBrokerageHoldings>> | null>({
+    queryKey: [...holdingsKey, account.id],
+    queryFn: async ({ signal, queryKey: requestKey }) => {
+      try {
+        return await getBrokerageHoldings(token, account.id, signal);
+      } catch (error) {
+        if (isAccessError(error)) discardCachedReads(client, holdingsKey, requestKey);
+        else if (isNotFound(error)) discardCachedReads(client, requestKey, requestKey);
+        throw error;
+      }
+    },
+    retry: (count, error) => !isAccessError(error) && !isNotFound(error) && count < 1,
   });
+  const accessDenied = isAccessError(holdings.error);
+  const unavailable = isNotFound(holdings.error);
+  const blocked = accessDenied || unavailable;
+  const loading = holdings.isPending || (holdings.data === null && holdings.isFetching);
+  const data = blocked ? undefined : holdings.data;
+
+  useEffect(() => {
+    if (unavailable) onAccountUnavailable();
+  }, [onAccountUnavailable, unavailable]);
+
+  function reportRemoval(removal: Notice) {
+    setNotice(removal);
+    heading.current?.focus();
+  }
+
   return (
-    <section id="brokerage-holdings" aria-labelledby="brokerage-holdings-heading"
-      className="ui-card p-5 sm:p-6">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <h2 id="brokerage-holdings-heading" ref={heading} tabIndex={-1} className="min-w-0 [overflow-wrap:anywhere] text-lg font-semibold">
-          {account.label} holdings
-        </h2>
-        <Button variant="outline" onClick={onClose}>Close holdings</Button>
+    <section aria-labelledby={headingId} className="ui-card min-w-0 p-5 sm:p-6">
+      <div className="mb-4">
+        <h3 ref={heading} tabIndex={-1} className="text-base font-semibold [overflow-wrap:anywhere]">{account.label}</h3>
+        <p className="mt-1 text-sm text-muted">
+          Current cash balance{" "}
+          <span className="font-semibold text-ink tabular-nums [overflow-wrap:anywhere]">{formatPreciseSgd(account.balance)}</span>
+        </p>
       </div>
-      {notice && <p role="status" className="mb-3 text-sm text-positive">{notice}</p>}
-      {holdings.isPending && <p role="status" className="text-sm text-muted">Loading holdings…</p>}
-      {holdings.isError && <p role="alert" className="text-sm text-danger">{isAccessError(holdings.error)
-        ? "Your session no longer has access. Sign out and try again."
-        : "FinScope couldn’t load these holdings."}</p>}
-      {holdings.data?.holdings.length === 0 && <p className="text-sm text-muted">No ETF trades recorded in this brokerage account.</p>}
+      {!blocked && notice && (
+        <StateMessage kind={notice.error ? "error" : "success"} className="mb-3">{notice.message}</StateMessage>
+      )}
+      {loading && <StateMessage kind="loading">Loading holdings…</StateMessage>}
+      {holdings.isError && !loading && (
+        <div className="mb-3">
+          <StateMessage kind="error">
+            {accessDenied
+              ? "Your session no longer has access. Sign out and try again."
+              : unavailable
+                ? "This brokerage account is no longer available."
+                : data
+                  ? "FinScope couldn’t refresh these holdings. They may be out of date."
+                  : "FinScope couldn’t load these holdings."}
+          </StateMessage>
+          {!blocked && (
+            <Button variant="outline" className="mt-3" onClick={() => {
+              heading.current?.focus();
+              void holdings.refetch();
+            }}>Try again</Button>
+          )}
+        </div>
+      )}
+      {data?.holdings.length === 0 && (
+        <StateMessage kind="empty">No ETF trades recorded in this brokerage account.</StateMessage>
+      )}
       <div className="grid gap-3">
-        {holdings.data?.holdings.map((holding) => (
+        {data?.holdings.map((holding) => (
           <article key={JSON.stringify([holding.ticker, holding.exchange])} className="min-w-0 rounded-lg border border-line p-4">
             <header className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="break-words font-semibold">{securityName(holding)}</h3>
+              <h4 className="min-w-0 font-semibold [overflow-wrap:anywhere]">{securityName(holding)}</h4>
               <span className="text-sm text-muted">{holding.valuation === "awaiting_price" ? "Awaiting price" : "Closed position"}</span>
             </header>
             <Metrics entries={[
@@ -161,9 +224,9 @@ export function BrokerageHoldings({ account, token, queryKey, onClose }: Holding
             <details className="mt-4 border-t border-line pt-3">
               <summary className="min-h-9 cursor-pointer text-sm font-semibold">Trades and cash movements</summary>
               <ul className="divide-y divide-line">
-                {holdings.data.trades.filter((trade) => trade.ticker === holding.ticker && trade.exchange === holding.exchange)
+                {data.trades.filter((trade) => trade.ticker === holding.ticker && trade.exchange === holding.exchange)
                   .map((trade) => <TradeHistoryEntry key={trade.id} account={account} token={token} queryKey={queryKey} trade={trade}
-                    onDeleted={() => { setNotice("Trade deleted."); heading.current?.focus(); }} />)}
+                    onRemoved={reportRemoval} />)}
               </ul>
             </details>
           </article>

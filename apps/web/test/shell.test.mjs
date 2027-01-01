@@ -52,7 +52,7 @@ after(async () => {
 });
 
 async function openWorkspace(t, {
-  viewport, signedIn = true, accountsStatus = 200, accounts = [], path = "/", readHistory, write,
+  viewport, signedIn = true, accountsStatus = 200, accounts = [], path = "/", readHistory, readHoldings, write,
   beforeGoto,
 } = {}) {
   const records = [...accounts];
@@ -93,7 +93,9 @@ async function openWorkspace(t, {
         },
       } });
     }
-    if (records.some(({ id }) => path === `/financial-accounts/${id}/holdings`)) {
+    const holdingsAccount = records.find(({ id }) => path === `/financial-accounts/${id}/holdings`);
+    if (holdingsAccount) {
+      if (readHoldings) return readHoldings(route, holdingsAccount, records);
       return route.fulfill({ json: { holdings: [], trades: [] } });
     }
     const historyAccount = records.find(({ id }) => path === `/financial-accounts/${id}/transactions`);
@@ -141,7 +143,7 @@ test("keeps keyboard focus within mobile navigation and returns it on dismissal"
   await drawer.waitFor();
   await close.and(page.locator(":focus")).waitFor();
   await page.keyboard.press("Shift+Tab");
-  await drawer.getByRole("link", { name: "Transactions" }).and(page.locator(":focus")).waitFor();
+  await drawer.getByRole("link", { name: "Investments" }).and(page.locator(":focus")).waitFor();
   await page.keyboard.press("Tab");
   await close.and(page.locator(":focus")).waitFor();
   await page.keyboard.press("Escape");
@@ -247,55 +249,27 @@ test("keeps account names, exact balances and row actions available across viewp
   }
 });
 
-test("opens and closes holdings for a long brokerage account name with the keyboard without overflowing", async (t) => {
-  const name = "W".repeat(100);
-  const page = await openWorkspace(t, {
-    path: "/accounts",
-    accounts: [{
-      id: "50000000-0000-4000-8000-000000000003",
-      name, openingDate: "2026-06-01", type: "brokerage", currency: "SGD",
-      openingBalance: "0.00", balance: "0.00", earliestActivityDate: null,
-    }],
-  });
-  const open = page.getByRole("button", { name: `View holdings for ${name}` });
-  const heading = page.getByRole("heading", { name: `${name} holdings`, exact: true });
-  const close = page.getByRole("button", { name: "Close holdings" });
+test("opens brokerage holdings from Accounts and restores them on refresh and with Back", async (t) => {
+  const [bank, brokerage] = historyAccounts;
+  const page = await openWorkspace(t, { path: "/accounts", accounts: historyAccounts });
+  const investments = page.getByRole("region", { name: "Brokerage holdings" });
+  const selected = investments.getByRole("heading", { name: brokerage.name, exact: true });
+  const openHoldings = page.getByRole("link", { name: `View holdings for ${brokerage.name}` });
 
-  for (const width of [320, 1024]) {
-    await page.setViewportSize({ width, height: 900 });
-    await open.press("Enter");
-    await heading.and(page.locator(":focus")).waitFor();
-    await page.getByText("No ETF trades recorded in this brokerage account.").waitFor();
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `Page width at ${width}px`);
-    await page.keyboard.press("Tab");
-    await close.and(page.locator(":focus")).waitFor();
-    await page.keyboard.press("Enter");
-    await heading.waitFor({ state: "hidden" });
-    await open.and(page.locator(":focus")).waitFor();
-  }
-});
-
-test("opens brokerage history from Accounts and returns to holdings with Back", async (t) => {
-  const name = "ETF brokerage";
-  const accountId = "50000000-0000-4000-8000-000000000003";
-  const page = await openWorkspace(t, { path: "/accounts", accounts: [{
-    id: accountId,
-    name, openingDate: "2026-06-01", type: "brokerage", currency: "SGD",
-    openingBalance: "0.00", balance: "0.00", earliestActivityDate: null,
-  }] });
-  const history = page.getByRole("heading", { name: "Transaction history" });
-  const holdings = page.getByRole("heading", { name: `${name} holdings` });
-  const openHoldings = page.getByRole("button", { name: `View holdings for ${name}` });
-
+  await openHoldings.waitFor();
+  assert.equal(await page.getByRole("link", { name: `View holdings for ${bank.name}` }).count(), 0);
   await openHoldings.press("Enter");
-  await holdings.and(page.locator(":focus")).waitFor();
-  await page.getByRole("link", { name: `View history for ${name}` }).press("Enter");
-  await page.waitForURL(`**/transactions?account=${accountId}`);
-  await page.getByRole("heading", { name: "Transactions", exact: true }).and(page.locator(":focus")).waitFor();
-  await history.waitFor();
-  await page.getByText(name, { exact: true }).waitFor();
+  await page.waitForURL(`**/investments?account=${brokerage.id}`);
+  await page.getByRole("heading", { name: "Investments", exact: true }).and(page.locator(":focus")).waitFor();
+  await selected.waitFor();
+  await page.reload();
+  await selected.waitFor();
+
+  await page.getByRole("link", { name: "Transactions", exact: true }).click();
+  await page.getByRole("heading", { name: "Transaction history" }).waitFor();
   await page.goBack();
-  await holdings.waitFor();
+  await selected.waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("account"), brokerage.id);
 });
 
 test("selects accounts from Transactions navigation and restores the previous account with Back", async (t) => {
@@ -415,6 +389,331 @@ test("hides the previous account's history while the newly selected account load
   }
   await history.getByText(brokerageDescription, { exact: true }).waitFor();
   assert.equal(await bankEntry.count(), 0);
+});
+
+const secondBrokerage = {
+  ...historyAccounts[1], id: "50000000-0000-4000-8000-000000000012", name: "Retirement brokerage",
+};
+const buyTrade = {
+  id: "50000000-0000-4000-8000-000000000031", accountId: historyAccounts[1].id,
+  ticker: "EXAMPLE", exchange: "SGX", currency: "SGD", type: "buy", date: "2026-06-02",
+  quantity: "3", executionPrice: "10.12345678", fee: "1.00",
+  purpose: "", strategy: "", tags: [], notes: "",
+  grossAmount: "30.37037034", cashMovement: "-31.37037034", realisedPnl: null,
+  canChangeFinancialDetails: true,
+};
+const openHolding = {
+  ticker: "EXAMPLE", exchange: "SGX", currency: "SGD", units: "3",
+  costBasis: "31.37037034", averageCost: "10.45679011", fees: "1.00", realisedPnl: "0.00",
+  valuation: "awaiting_price", marketValue: null, unrealisedPnl: null,
+};
+
+function fitsViewport(page) {
+  return page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+}
+
+function metricValue(scope, label) {
+  return scope.getByText(label, { exact: true }).locator("xpath=following-sibling::dd");
+}
+
+test("selects brokerage accounts from Investments navigation and restores the previous one with Back", async (t) => {
+  const [bank, brokerage] = historyAccounts;
+  const page = await openWorkspace(t, { accounts: [bank, brokerage, secondBrokerage] });
+  const investments = page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Investments" });
+  const selector = page.getByLabel("Brokerage account", { exact: true });
+  const holdings = page.getByRole("region", { name: "Brokerage holdings" });
+
+  await investments.press("Enter");
+  await page.waitForURL("**/investments");
+  await selector.waitFor();
+  assert.equal(await investments.getAttribute("aria-current"), "page");
+  assert.deepEqual(await selector.getByRole("option").allTextContents(),
+    ["Select a brokerage account", brokerage.name, secondBrokerage.name]);
+  assert.equal(await holdings.count(), 0);
+
+  await selector.selectOption(brokerage.id);
+  await page.waitForURL(`**/investments?account=${brokerage.id}`);
+  await holdings.getByRole("heading", { name: brokerage.name, exact: true }).waitFor();
+  await selector.selectOption(secondBrokerage.id);
+  await page.waitForURL(`**/investments?account=${secondBrokerage.id}`);
+  await holdings.getByRole("heading", { name: secondBrokerage.name, exact: true }).waitFor();
+  await page.goBack();
+  await holdings.getByRole("heading", { name: brokerage.name, exact: true }).waitFor();
+  assert.equal(await selector.inputValue(), brokerage.id);
+});
+
+test("auto-selects the sole brokerage account without adding an intermediate Back entry", async (t) => {
+  const [, brokerage] = historyAccounts;
+  const page = await openWorkspace(t, { accounts: historyAccounts });
+  await page.getByRole("link", { name: "Investments", exact: true }).click();
+  await page.waitForURL(`**/investments?account=${brokerage.id}`);
+  await page.getByRole("region", { name: "Brokerage holdings" })
+    .getByRole("heading", { name: brokerage.name, exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Brokerage account", { exact: true }).count(), 0);
+  await page.goBack();
+  await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
+});
+
+test("offers an eligible brokerage account when the Investments URL names another account", async (t) => {
+  const [bank, brokerage] = historyAccounts;
+  for (const [scenario, account] of [["a bank account", bank.id], ["an unknown account", "missing"]]) {
+    await t.test(scenario, async (t) => {
+      const page = await openWorkspace(t, { path: `/investments?account=${account}`, accounts: historyAccounts });
+      await page.getByRole("alert").filter({ hasText: "This isn’t one of your available brokerage accounts." }).waitFor();
+      assert.equal(await page.getByRole("region", { name: "Brokerage holdings" }).count(), 0);
+      await page.getByLabel("Brokerage account", { exact: true }).selectOption(brokerage.id);
+      await page.waitForURL(`**/investments?account=${brokerage.id}`);
+      await page.getByRole("heading", { name: brokerage.name, exact: true }).and(page.locator(":focus")).waitFor();
+    });
+  }
+});
+
+test("offers to open a brokerage account when Investments has no eligible accounts", async (t) => {
+  const page = await openWorkspace(t, { path: "/investments", accounts: [historyAccounts[0]] });
+  await page.getByText("No brokerage accounts yet.").waitFor();
+  await page.getByRole("link", { name: "Open a brokerage account" }).press("Enter");
+  await page.getByRole("region", { name: "Open a financial account" }).waitFor();
+});
+
+test("distinguishes loading, failed, retried and empty holdings", async (t) => {
+  const [, brokerage] = historyAccounts;
+  let fail = true;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const page = await openWorkspace(t, {
+    path: `/investments?account=${brokerage.id}`, accounts: historyAccounts,
+    readHoldings: async (route) => {
+      await held;
+      return fail
+        ? route.fulfill({ status: 503, json: { status: "unavailable" } })
+        : route.fulfill({ json: { holdings: [], trades: [] } });
+    },
+  });
+  const holdings = page.getByRole("region", { name: "Brokerage holdings" });
+  const empty = holdings.getByText("No ETF trades recorded in this brokerage account.");
+  await holdings.getByRole("status").filter({ hasText: "Loading holdings…" }).waitFor();
+  release();
+  await holdings.getByRole("alert").filter({ hasText: "FinScope couldn’t load these holdings." }).waitFor();
+  assert.equal(await empty.count(), 0);
+  fail = false;
+  await holdings.getByRole("button", { name: "Try again" }).press("Enter");
+  await empty.waitFor();
+  assert.equal(await holdings.getByRole("alert").count(), 0);
+});
+
+test("shows exact holdings and trades for long names and large values at every width", async (t) => {
+  const name = "W".repeat(100);
+  const ticker = "X".repeat(24);
+  const account = { ...historyAccounts[1], name, balance: "-999999999999.9912345678901234" };
+  const trade = {
+    ...buyTrade, ticker, type: "sell", quantity: "999999999999.12345678",
+    executionPrice: "999999999999.12345678", grossAmount: "999999999998246913578024.6913578024691358",
+    cashMovement: "999999999998246913578023.6913578024691358", realisedPnl: "-0.0000000000000001",
+  };
+  const page = await openWorkspace(t, {
+    path: `/investments?account=${account.id}`, accounts: [account],
+    readHoldings: (route) => route.fulfill({ json: {
+      holdings: [
+        { ...openHolding, ticker, units: "0.00000001", costBasis: "999999999999.1234567890123456" },
+        { ...openHolding, ticker: "CLOSED", units: "0", costBasis: "0.00", averageCost: null, valuation: "closed",
+          marketValue: "0.00", unrealisedPnl: "0.00" },
+      ],
+      trades: [trade],
+    } }),
+  });
+  const holding = page.getByRole("article").filter({ hasText: ticker });
+  await holding.getByText("Awaiting price").waitFor();
+  await page.getByRole("article").filter({ hasText: "CLOSED" }).getByText("Closed position").waitFor();
+  await page.getByText("-SGD 999,999,999,999.9912345678901234", { exact: true }).waitFor();
+  const summary = holding.locator("> dl");
+  assert.equal(await metricValue(summary, "Units").textContent(), "0.00000001");
+  assert.match(await metricValue(summary, "Remaining cost basis").textContent(), /^SGD\s999,999,999,999\.1234567890123456$/);
+  assert.equal(await metricValue(summary, "Market value").textContent(), "—");
+
+  await holding.getByText("Trades and cash movements").press("Enter");
+  const entry = holding.getByRole("listitem");
+  assert.equal(await entry.locator("time").getAttribute("datetime"), "2026-06-02");
+  assert.equal(await metricValue(entry, "Quantity").textContent(), "999999999999.12345678");
+  assert.match(await metricValue(entry, "Brokerage cash movement").textContent(),
+    /^SGD\s999,999,999,998,246,913,578,023\.6913578024691358$/);
+  assert.match(await metricValue(entry, "Realised P&L").textContent(), /^-SGD\s0\.0000000000000001$/);
+
+  await entry.getByRole("button", { name: "Edit trade" }).press("Enter");
+  await entry.getByRole("heading", { name: "Edit ETF trade" }).and(page.locator(":focus")).waitFor();
+  for (const width of [1440, 1024, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await fitsViewport(page), true, `Page width at ${width}px`);
+  }
+  await entry.getByRole("button", { name: "Cancel" }).press("Enter");
+  await entry.getByRole("button", { name: "Edit trade" }).and(page.locator(":focus")).waitFor();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  const confirm = page.getByRole("dialog", { name: "Delete this ETF trade?" });
+  await confirm.getByRole("button", { name: "Cancel" }).and(page.locator(":focus")).waitFor();
+  assert.equal(await fitsViewport(page), true);
+  await page.keyboard.press("Escape");
+  await entry.getByRole("button", { name: "Delete trade" }).and(page.locator(":focus")).waitFor();
+});
+
+test("corrects and deletes the latest trade, recovering from failures and refreshing holdings and cash", async (t) => {
+  const [, brokerage] = historyAccounts;
+  const older = { ...buyTrade, id: "50000000-0000-4000-8000-000000000030", date: "2026-06-01", canChangeFinancialDetails: false };
+  const conflict = "Purchase of EXAMPLE on 2026-06-02 exceeds available cash by SGD 5.00.";
+  let trades = [buyTrade, older];
+  let units = "6";
+  let rejectSave = true;
+  let rejectDeletion = true;
+  const page = await openWorkspace(t, {
+    viewport: { width: 375, height: 667 },
+    path: `/investments?account=${brokerage.id}`,
+    accounts: [{ ...brokerage, balance: "100.00" }],
+    readHoldings: (route) => route.fulfill({ json: { holdings: [{ ...openHolding, units }], trades } }),
+    write: (route, records) => {
+      const request = route.request();
+      assert.equal(new URL(request.url()).pathname, `/etf-trades/${buyTrade.id}`);
+      if (request.method() === "PATCH") {
+        const input = request.postDataJSON();
+        assert.equal(input.quantity, "4");
+        if (rejectSave) {
+          rejectSave = false;
+          return route.fulfill({ status: 409, json: { status: "insufficient_cash", message: conflict } });
+        }
+        trades = [{ ...buyTrade, quantity: "4" }, older];
+        units = "7";
+        records[0] = { ...records[0], balance: "89.87654322" };
+        return route.fulfill({ json: trades[0] });
+      }
+      assert.equal(request.method(), "DELETE");
+      if (rejectDeletion) {
+        rejectDeletion = false;
+        return route.fulfill({ status: 503, json: { status: "unavailable" } });
+      }
+      trades = [{ ...older, canChangeFinancialDetails: true }];
+      units = "3";
+      records[0] = { ...records[0], balance: "131.37037034" };
+      return route.fulfill({ status: 204 });
+    },
+  });
+  const holdings = page.getByRole("region", { name: "Brokerage holdings" });
+  const holding = holdings.getByRole("article");
+  const unitsHeld = (value) => metricValue(holding.locator("> dl"), "Units").getByText(value, { exact: true }).waitFor();
+  const cash = (value) => holdings.getByText(value, { exact: true }).waitFor();
+  await unitsHeld("6");
+  await cash("SGD 100.00");
+  await holding.getByText("Trades and cash movements").press("Enter");
+  const entries = holding.locator("details > ul > li");
+  const historical = entries.nth(1);
+  await historical.getByRole("button", { name: "Edit context" }).waitFor();
+  assert.equal(await historical.getByRole("button", { name: "Delete trade" }).count(), 0);
+
+  const latest = entries.first();
+  const edit = latest.getByRole("button", { name: "Edit trade" });
+  await edit.press("Enter");
+  const quantity = latest.getByLabel("Quantity");
+  const save = latest.getByRole("button", { name: "Save changes" });
+  await quantity.fill("0");
+  await save.press("Enter");
+  await latest.getByText(/Enter a positive quantity/).waitFor();
+  await quantity.fill("4");
+  await save.press("Enter");
+  await latest.getByRole("alert").filter({ hasText: conflict }).waitFor();
+  assert.equal(await quantity.inputValue(), "4");
+  await unitsHeld("6");
+  await save.press("Enter");
+  await latest.getByRole("status").filter({ hasText: "Trade updated." }).waitFor();
+  await edit.and(page.locator(":focus")).waitFor();
+  assert.equal(await metricValue(latest, "Quantity").textContent(), "4");
+  await unitsHeld("7");
+  await cash("SGD 89.87654322");
+
+  await latest.getByRole("button", { name: "Delete trade" }).press("Enter");
+  const confirm = page.getByRole("dialog", { name: "Delete this ETF trade?" });
+  const remove = confirm.getByRole("button", { name: "Delete trade" });
+  await remove.press("Enter");
+  await confirm.getByRole("alert").filter({ hasText: "FinScope couldn’t confirm the deletion." }).waitFor();
+  await unitsHeld("7");
+  await remove.press("Enter");
+  await holdings.getByRole("status").filter({ hasText: "Trade deleted." }).waitFor();
+  await holdings.getByRole("heading", { name: brokerage.name, exact: true }).and(page.locator(":focus")).waitFor();
+  await unitsHeld("3");
+  await cash("SGD 131.37037034");
+  assert.equal(await entries.count(), 1);
+});
+
+test("refreshes the holdings when a trade disappeared before its correction or deletion", async (t) => {
+  const [, brokerage] = historyAccounts;
+  for (const method of ["PATCH", "DELETE"]) {
+    await t.test(method, async (t) => {
+      let gone = false;
+      const page = await openWorkspace(t, {
+        path: `/investments?account=${brokerage.id}`, accounts: [brokerage],
+        readHoldings: (route) => route.fulfill({ json: gone
+          ? { holdings: [], trades: [] } : { holdings: [openHolding], trades: [buyTrade] } }),
+        write: (route) => {
+          assert.equal(route.request().method(), method);
+          gone = true;
+          return route.fulfill({ status: 404, json: { status: "not_found" } });
+        },
+      });
+      const holdings = page.getByRole("region", { name: "Brokerage holdings" });
+      await holdings.getByText("Trades and cash movements").click();
+      if (method === "PATCH") {
+        await holdings.getByRole("button", { name: "Edit trade" }).click();
+        await holdings.getByLabel("Quantity").fill("4");
+        await holdings.getByRole("button", { name: "Save changes" }).click();
+      } else {
+        await holdings.getByRole("button", { name: "Delete trade" }).click();
+        await page.getByRole("dialog").getByRole("button", { name: "Delete trade" }).click();
+      }
+      await holdings.getByRole("alert").filter({ hasText: "This trade is no longer available." }).waitFor();
+      await holdings.getByText("No ETF trades recorded in this brokerage account.").waitFor();
+      await holdings.getByRole("heading", { name: brokerage.name, exact: true }).and(page.locator(":focus")).waitFor();
+    });
+  }
+});
+
+test("removes cached holdings when a refresh loses access to them", async (t) => {
+  const [, brokerage] = historyAccounts;
+  for (const status of [401, 403]) {
+    await t.test(`holdings return ${status}`, async (t) => {
+      let denied = false;
+      const page = await openWorkspace(t, {
+        path: `/investments?account=${brokerage.id}`, accounts: [brokerage, secondBrokerage],
+        readHoldings: (route) => denied
+          ? route.fulfill({ status, json: { status: status === 401 ? "unauthenticated" : "forbidden" } })
+          : route.fulfill({ json: { holdings: [openHolding], trades: [buyTrade] } }),
+      });
+      const selector = page.getByLabel("Brokerage account", { exact: true });
+      await page.getByRole("article").waitFor();
+      await selector.selectOption(secondBrokerage.id);
+      await page.getByRole("heading", { name: secondBrokerage.name, exact: true }).waitFor();
+      await page.getByRole("article").waitFor();
+      denied = true;
+      await selector.selectOption(brokerage.id);
+      await page.getByRole("alert").filter({ hasText: "Your session no longer has access." }).waitFor();
+      assert.equal(await page.getByRole("article").count(), 0);
+    });
+  }
+});
+
+test("offers another brokerage account when the selected one is removed", async (t) => {
+  const [, brokerage] = historyAccounts;
+  let removed = false;
+  const page = await openWorkspace(t, {
+    path: `/investments?account=${brokerage.id}`, accounts: [brokerage, secondBrokerage],
+    accountsStatus: (records) => {
+      if (removed) records.splice(0, records.length, secondBrokerage);
+      return 200;
+    },
+    readHoldings: (route, account) => {
+      if (account.id !== brokerage.id) return route.fulfill({ json: { holdings: [], trades: [] } });
+      removed = true;
+      return route.fulfill({ status: 404, json: { status: "not_found" } });
+    },
+  });
+  await page.getByRole("alert").filter({ hasText: "This isn’t one of your available brokerage accounts." }).waitFor();
+  await page.getByLabel("Brokerage account", { exact: true }).selectOption(secondBrokerage.id);
+  await page.getByText("No ETF trades recorded in this brokerage account.").waitFor();
 });
 
 test("requires sign-in to open a Transactions URL", async (t) => {
@@ -1593,8 +1892,9 @@ test("records an ETF trade without leaving Overview and links to the saved accou
   await page.getByRole("status").filter({ hasText: "EXAMPLE buy recorded." }).waitFor();
   assert.equal(new URL(page.url()).pathname, "/");
   await page.getByRole("link", { name: "View brokerage holdings" }).click();
-  await page.getByRole("heading", { name: "Brokerage holdings", exact: true }).waitFor();
-  assert.equal(new URL(page.url()).searchParams.get("holdings"), brokerageAccount.id);
+  await page.waitForURL(`**/investments?account=${brokerageAccount.id}`);
+  await page.getByRole("region", { name: "Brokerage holdings" })
+    .getByRole("heading", { name: brokerageAccount.name, exact: true }).waitFor();
 });
 
 test("edits and deletes eligible accounts on the Accounts destination", async (t) => {
