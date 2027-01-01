@@ -1975,3 +1975,38 @@ test("fits added full-width and paired sections into the Overview grid without m
   assert.equal(stackedLeft.x, stackedRight.x);
   assert.ok(stackedRight.y > stackedLeft.y);
 });
+
+test("ignores a superseded period's late figures and keeps an overdrawn cash sign", async (t) => {
+  let releaseFirst;
+  const firstHeld = new Promise((resolve) => { releaseFirst = resolve; });
+  let firstSettled;
+  const firstDone = new Promise((resolve) => { firstSettled = resolve; });
+  const overdrawn = { ...cashAccount, balance: "-50.25" };
+  const { page, cash, period, accounts } = await openOverview(t, {
+    current: (route) => route.fulfill({ json: { accounts: [overdrawn], summary: { ...juneSummary, balance: "-50.25" } } }),
+    period: async (route, query) => {
+      const range = { from: query.get("from"), to: query.get("to") };
+      if (range.from === "2026-04-01") {
+        await firstHeld;
+        // The browser may already have cancelled this request.
+        await route.fulfill({ json: { accounts: [], summary: { ...juneSummary, income: "44.44", ...range } } }).catch(() => {});
+        return firstSettled();
+      }
+      return route.fulfill({ json: { accounts: [], summary: { ...maySummary, ...range } } });
+    },
+  });
+  await cash.getByText("-SGD 50.25", { exact: true }).waitFor();
+  await accounts.getByText("-SGD 50.25", { exact: true }).waitFor();
+
+  await applyPeriod(period, "2026-04-01", "2026-04-30");
+  await period.getByRole("status").filter({ hasText: "Loading 1 Apr 2026 to 30 Apr 2026" }).waitFor();
+  await applyPeriod(period, "2026-05-02", "2026-05-31");
+  await period.getByText("-SGD 120.00", { exact: true }).waitFor();
+  releaseFirst();
+  await firstDone;
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await period.getByRole("status").filter({ hasText: "2 May 2026 to 31 May 2026" }).waitFor();
+  await period.getByText("-SGD 120.00", { exact: true }).waitFor();
+  assert.equal(await period.getByText("SGD 44.44").count(), 0);
+  await cash.getByText("-SGD 50.25", { exact: true }).waitFor();
+});
