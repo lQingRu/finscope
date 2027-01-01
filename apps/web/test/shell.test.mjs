@@ -1970,7 +1970,7 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 375, height: 667
       ],
     };
     const page = await openWorkspace(t, {
-      viewport, path: `/accounts?holdings=${brokerageAccount.id}`,
+      viewport, path: `/investments?account=${brokerageAccount.id}`,
       accounts: [{ ...brokerageAccount, balance: "896.00" }],
       write: async (route, records) => {
         const input = route.request().postDataJSON();
@@ -1987,16 +1987,13 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 375, height: 667
         records[0] = { ...records[0], balance: "1220.00" };
         return route.fulfill({ status: 201, json: sale });
       },
-      beforeGoto: (page) => page.route(`${apiOrigin}/financial-accounts/*/holdings`,
-        (route) => route.fulfill({ json: ledger })),
+      readHoldings: (route) => route.fulfill({ json: ledger }),
     });
-    const holdings = page.locator("#brokerage-holdings");
+    const holdings = page.getByRole("region", { name: "Brokerage holdings" });
     const summary = holdings.locator("article > dl");
-    const metric = (scope, label) => scope.getByText(label, { exact: true }).locator("xpath=following-sibling::dd");
     const expectMetrics = async (scope, expected) => {
-      for (const [label, value] of expected) await metric(scope, label).getByText(value, { exact: true }).waitFor();
+      for (const [label, value] of expected) await metricValue(scope, label).getByText(value, { exact: true }).waitFor();
     };
-    const fitsViewport = () => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
 
     await expectMetrics(summary, [["Units", "20"]]);
     await page.getByRole("button", { name: "Quick actions" }).press("Enter");
@@ -2009,9 +2006,9 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 375, height: 667
     await dialog.getByLabel("Fee (SGD)").fill("1");
     await dialog.getByRole("button", { name: "Record trade", exact: true }).click();
     await dialog.getByRole("alert").getByText("exceeds available units by 5.").waitFor();
-    assert.equal(await fitsViewport(), true);
+    assert.equal(await fitsViewport(page), true);
     await expectMetrics(summary, [["Units", "20"], ["Remaining cost basis", "SGD 1,104.00"]]);
-    await page.locator("#main-content, main").first().getByText("SGD 896.00", { exact: true }).first().waitFor({ state: "attached" });
+    await holdings.getByText("SGD 896.00", { exact: true }).waitFor();
 
     await dialog.getByLabel("Quantity").fill("5");
     await dialog.getByRole("button", { name: "Record trade", exact: true }).click();
@@ -2020,14 +2017,14 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 375, height: 667
       ["Units", "15"], ["Remaining cost basis", "SGD 828.00"], ["Total fees", "SGD 5.00"],
       ["Realised P&L", "SGD 48.00"],
     ]);
-    await page.getByRole("table", { name: "Financial accounts" }).getByText("SGD 1,220.00", { exact: true }).waitFor();
+    await holdings.getByText("SGD 1,220.00", { exact: true }).waitFor();
     await holdings.getByText("Trades and cash movements").click();
     const sale = holdings.getByRole("listitem").filter({ hasText: "Sell ·" });
     await expectMetrics(sale, [
       ["Execution price", "SGD 65.00"], ["Gross amount", "SGD 325.00"], ["Fee", "SGD 1.00"],
       ["Brokerage cash movement", "SGD 324.00"], ["Realised P&L", "SGD 48.00"],
     ]);
-    assert.equal(await fitsViewport(), true);
+    assert.equal(await fitsViewport(page), true);
   });
 }
 
