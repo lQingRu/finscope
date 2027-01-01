@@ -2206,6 +2206,29 @@ test("moves the default period to the new month at midnight in Singapore", async
   assert.equal(await period.getByText("SGD 0.00", { exact: true }).count(), 3);
 });
 
+test("hides the ended month when its replacement fails and keeps dates being typed", async (t) => {
+  const { page, reads, period } = await openOverview(t, {
+    beforeGoto: (page) => page.clock.install({ time: new Date("2026-06-30T15:59:00Z") }),
+  });
+  await period.getByText("SGD 379.50", { exact: true }).waitFor();
+  await period.getByLabel("Reporting start date").fill("2026-06-15");
+
+  reads.current = unavailable;
+  await page.clock.runFor(61_000);
+  await period.getByRole("status").filter({ hasText: "Loading this month" }).waitFor();
+  await page.clock.runFor(5_000);
+  await period.getByRole("alert").filter({ hasText: "Period summary unavailable for this month." }).waitFor();
+  assert.equal(await period.getByText("SGD").count(), 0);
+  assert.equal(await period.getByLabel("Reporting start date").inputValue(), "2026-06-15");
+
+  reads.current = (route) => route.fulfill({ json: {
+    accounts: [cashAccount], summary: { ...juneSummary, income: "7.00", from: "2026-07-01", to: "2026-07-31" },
+  } });
+  await period.getByRole("button", { name: "Try again" }).press("Enter");
+  await period.getByText("SGD 7.00", { exact: true }).waitFor();
+  await period.getByRole("status").filter({ hasText: "1 Jul 2026 to 31 Jul 2026" }).waitFor();
+});
+
 test("shows awaiting prices without repeating cash and keeps the complete valuation", async (t) => {
   const { page, reads, holdings } = await openOverview(t);
   await holdings.getByText("2 holdings awaiting prices").waitFor();
