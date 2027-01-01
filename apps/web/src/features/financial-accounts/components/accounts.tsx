@@ -6,7 +6,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { AccountApiError, correctAccount, deleteAccount, openAccount } from "../api/account-api";
-import { accountTypeLabels } from "../account-labels";
+import { accountRowId, accountTypeLabels } from "../account-labels";
 import type { LabeledAccount } from "../account-labels";
 import { isAccessError } from "../../../shared/lib/api-error";
 import { Button } from "../../../shared/ui/button";
@@ -56,7 +56,7 @@ function AccountRow({ account, token, queryKey, holdingsId, onHoldings }: Accoun
     <>
       <tr role="row">
         <th scope="row" role="rowheader" className="account-name-cell">
-          <h3>{account.label}</h3>
+          <h3 id={accountRowId(account.id)} tabIndex={-1}>{account.label}</h3>
           <p className="account-detail">
             {accountTypeLabels[account.type]} · Opened{" "}
             <time dateTime={account.openingDate}>{formatDate(account.openingDate)}</time>

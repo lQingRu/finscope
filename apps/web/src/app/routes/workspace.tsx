@@ -1,7 +1,7 @@
-import type { ReportingPeriod } from "@finscope/contracts/financial-accounts";
+import type { FinancialAccountOverview, ReportingPeriod } from "@finscope/contracts/financial-accounts";
 import type { Session } from "@supabase/supabase-js";
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useMatch, useNavigate } from "@tanstack/react-router";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useLocation, useMatch, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { activityHistoryQueryKey, discardHistoryCache } from "../../features/cash-activity/api/history-cache";
 import { labelFinancialAccounts } from "../../features/financial-accounts/account-labels";
@@ -10,6 +10,7 @@ import { AccountForm, AccountList } from "../../features/financial-accounts/comp
 import { getPortfolioValuation } from "../../features/investments/api/etf-trade-api";
 import { BrokerageHoldings } from "../../features/investments/components/brokerage-holdings";
 import { Overview } from "../../features/overview/overview";
+import { useSingaporeToday } from "../../shared/hooks/use-singapore-today";
 import { ApiError, isAccessError } from "../../shared/lib/api-error";
 import { Button } from "../../shared/ui/button";
 import { StateMessage } from "../../shared/ui/state-message";
@@ -35,38 +36,56 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
   const [accountNotice, setAccountNotice] = useState("");
   const [activityNotice, setActivityNotice] = useState<{ message: string; holdings?: string }>();
   const previousView = useRef(view);
+  const linkedAccountRow = useLocation({ select: ({ hash }) => hash });
 
   useEffect(() => {
     if (previousView.current === view) return;
     previousView.current = view;
     setAccountNotice("");
-    if (!accountFormOpen) document.getElementById("workspace-title")?.focus();
-  }, [view, accountFormOpen]);
+    if (accountFormOpen) return;
+    // A link to one account lands on that account. Other navigation lands on the page title.
+    const target = document.getElementById("brokerage-holdings-heading")
+      ?? document.getElementById(linkedAccountRow) ?? document.getElementById("workspace-title");
+    target?.focus();
+  }, [view, accountFormOpen, linkedAccountRow]);
   const queryKey = [...workspaceQueryKey, session.user.id];
   const queryClient = useQueryClient();
-  const reportingPeriod = view === "Overview" ? period : undefined;
-  const accounts = useQuery<Awaited<ReturnType<typeof listAccounts>> | null>({
-    queryKey: [...queryKey, "overview", reportingPeriod],
+  const overviewQuery = (requestedPeriod?: ReportingPeriod) => queryOptions<FinancialAccountOverview | null>({
+    queryKey: [...queryKey, "overview", requestedPeriod],
     queryFn: async ({ signal, queryKey: requestKey }) => {
       try {
-        return await listAccounts(session.access_token, reportingPeriod, signal);
+        return await listAccounts(session.access_token, requestedPeriod, signal);
       } catch (error) {
         if (isAccessError(error)) {
           discardHistoryCache(queryClient, activityHistoryQueryKey(queryKey));
           queryClient.setQueryData(requestKey, (cached) => cached === undefined ? undefined : null);
+          // Recheck the accounts shown on every page when a custom period is denied.
+          if (requestedPeriod) void queryClient.invalidateQueries({ queryKey: [...queryKey, "overview", undefined], exact: true });
         }
         throw error;
       }
     },
-    placeholderData: keepPreviousData,
     retry: (failureCount, error) => !isAccessError(error) && failureCount < 1,
   });
+  // Cash and accounts come from the default period, so changing the period leaves them in place.
+  const accounts = useQuery(overviewQuery());
+  const reporting = useQuery(overviewQuery(view === "Overview" ? period : undefined));
   const portfolio = useQuery({
     queryKey: [...queryKey, "portfolio"],
     queryFn: ({ signal }) => getPortfolioValuation(session.access_token, signal),
-    enabled: view === "Overview" && accounts.isSuccess,
+    enabled: view === "Overview",
     retry: (count, error) => !isAccessError(error) && count < 1,
   });
+  const { today } = useSingaporeToday();
+  const currentMonth = today.slice(0, 7);
+  const loadedMonth = useRef(currentMonth);
+  const refetchAccounts = accounts.refetch;
+  useEffect(() => {
+    if (loadedMonth.current === currentMonth) return;
+    loadedMonth.current = currentMonth;
+    void refetchAccounts();
+  }, [currentMonth, refetchAccounts]);
+
   const shell = {
     title: view,
     profile: session.user.email || "FinScope profile",
@@ -75,7 +94,8 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
     error: signOutError,
   };
 
-  if (accounts.isPending || (transactionsMatch && accounts.isPlaceholderData)) {
+  const isOverview = view === "Overview";
+  if (accounts.isPending && !isOverview) {
     return (
       <SignedInShell {...shell}>
         <StateMessage kind="loading" className="ui-card p-5">Loading your financial accounts…</StateMessage>
@@ -87,8 +107,10 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
   const accountRefreshFailed = Boolean(
     transactionsMatch && accountData && accounts.isRefetchError && !isAccessError(accounts.error),
   );
-  if (!accountData || (accounts.isError && !accountRefreshFailed)) {
-    if (accounts.error instanceof ApiError && accounts.error.status === 403) {
+  const accessError = [accounts.error, reporting.error].find(isAccessError);
+  // Overview reports failed requests inside its sections. Losing access blocks every page.
+  if (accessError || (!isOverview && (!accountData || (accounts.isError && !accountRefreshFailed)))) {
+    if (accessError instanceof ApiError && accessError.status === 403) {
       return (
         <SignedInShell {...shell}>
           <section className="max-w-lg ui-card p-6">
@@ -103,22 +125,19 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
         <section className="max-w-lg ui-card p-6">
           <h2 className="text-lg font-semibold">Accounts unavailable</h2>
           <StateMessage kind="error" className="mt-2">
-            {isAccessError(accounts.error)
+            {accessError
               ? "Your session could not be verified. Sign out and sign in again."
               : "FinScope couldn’t load your financial accounts."}
           </StateMessage>
-          {!isAccessError(accounts.error) && (
-            <div className="mt-4 flex flex-wrap gap-2">
-              <Button variant="outline" onClick={() => void accounts.refetch()}>Try again</Button>
-              {reportingPeriod && <Button variant="outline" onClick={() => setPeriod(undefined)}>Use this month</Button>}
-            </div>
+          {!accessError && (
+            <Button variant="outline" className="mt-4" onClick={() => void accounts.refetch()}>Try again</Button>
           )}
         </section>
       </SignedInShell>
     );
   }
 
-  const ownedAccounts = labelFinancialAccounts(accountData.accounts);
+  const ownedAccounts = labelFinancialAccounts(accountData?.accounts ?? []);
   const selectedBrokerage = ownedAccounts.find(({ id, type }) => id === holdingsId && type === "brokerage");
   const token = session.access_token;
 
@@ -137,7 +156,7 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
     void navigate({ to: "/accounts", search: { holdings: id } });
   }
 
-  const quickActions = (
+  const quickActions = accountData && (
     <QuickActions accounts={ownedAccounts} token={token} queryKey={queryKey}
       onOpenAccount={openAccountForm} onRecorded={(message, holdings) => setActivityNotice({ message, holdings })} />
   );
@@ -194,15 +213,12 @@ export function Workspace({ session, signingOut, onSignOut, signOutError }: {
           queryKey={queryKey} refreshAccounts={accounts.refetch} />
       ) : (
         <Overview
-          summary={accountData.summary}
-          accounts={ownedAccounts}
-          period={period}
-          isReportingPeriodLoading={accounts.isPlaceholderData}
-          onPeriodChange={setPeriod}
+          current={accounts}
+          reporting={reporting}
           portfolio={portfolio}
-          manageAccountsLink={
-            <Link to="/accounts" className="text-sm font-semibold text-accent underline">Manage accounts</Link>
-          }
+          period={period}
+          currentMonth={currentMonth}
+          onPeriodChange={setPeriod}
         />
       )}
     </SignedInShell>
