@@ -24,7 +24,7 @@ import { OverviewSection, SectionError } from "./overview-section";
 
 type SectionQuery<T> = Pick<
   UseQueryResult<T | null>,
-  "data" | "isError" | "isFetching" | "refetch"
+  "data" | "isError" | "isFetching" | "fetchStatus" | "refetch"
 >;
 
 type OverviewProps = {
@@ -133,7 +133,11 @@ function PeriodSection({
   currentMonth,
   onPeriodChange,
 }: Pick<OverviewProps, "reporting" | "period" | "currentMonth" | "onPeriodChange">) {
-  const summary = reporting.isError ? undefined : reporting.data?.summary;
+  const loaded = reporting.isError ? undefined : reporting.data?.summary;
+  // After a month change, last month's figures stay hidden until the refetch settles.
+  const isLastMonth =
+    !period && reporting.fetchStatus !== "idle" && loaded && loaded.to < `${currentMonth}-01`;
+  const summary = isLastMonth ? undefined : loaded;
   const requested = period ? <PeriodDates {...period} /> : "this month";
   return (
     <OverviewSection title="Period summary" span="full">

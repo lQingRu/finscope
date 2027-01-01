@@ -2180,16 +2180,26 @@ test("rejects an inverted reporting period without requesting it and accepts a s
 });
 
 test("moves the default period to the new month at midnight in Singapore", async (t) => {
-  let summary = juneSummary;
-  const { page, period } = await openOverview(t, {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const { page, reads, cash, period } = await openOverview(t, {
     beforeGoto: (page) => page.clock.install({ time: new Date("2026-06-30T15:59:00Z") }),
-    current: (route) => route.fulfill({ json: { accounts: [cashAccount], summary } }),
   });
   await period.getByRole("status").filter({ hasText: "1 Jun 2026 to 30 Jun 2026" }).waitFor();
   assert.equal(await period.getByLabel("Reporting end date").inputValue(), "2026-06-30");
 
-  summary = { ...juneSummary, income: "0.00", expenses: "0.00", netCashflow: "0.00", from: "2026-07-01", to: "2026-07-31" };
+  const julySummary = { ...juneSummary, income: "0.00", expenses: "0.00", netCashflow: "0.00", from: "2026-07-01", to: "2026-07-31" };
+  reads.current = async (route) => {
+    await held;
+    return route.fulfill({ json: { accounts: [cashAccount], summary: julySummary } });
+  };
   await page.clock.runFor(61_000);
+  await period.getByRole("status").filter({ hasText: "Loading this month" }).waitFor();
+  assert.equal(await period.getByText("Pending", { exact: true }).count(), 3);
+  assert.equal(await period.getByText("SGD").count(), 0);
+  await cash.getByText("SGD 3,000.5012345678901234", { exact: true }).waitFor();
+
+  release();
   await period.getByRole("status").filter({ hasText: "1 Jul 2026 to 31 Jul 2026" }).waitFor();
   assert.equal(await period.getByLabel("Reporting start date").inputValue(), "2026-07-01");
   assert.equal(await period.getByLabel("Reporting end date").inputValue(), "2026-07-31");
