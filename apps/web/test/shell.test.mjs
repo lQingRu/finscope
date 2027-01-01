@@ -930,6 +930,119 @@ test("corrects a transfer from the destination and deletes it from the source, r
   await showBalances("SGD 100.00", "SGD 0.00");
 });
 
+test("corrects a transfer from the source and deletes it from the destination, refreshing both accounts", async (t) => {
+  const [bank, brokerage] = historyAccounts;
+  const id = "50000000-0000-4000-8000-000000000027";
+  let transfer = { id, sourceAccountId: bank.id, destinationAccountId: brokerage.id, amount: "10.00", date: "2026-06-02" };
+  const page = await openWorkspace(t, {
+    path: "/accounts",
+    accounts: [{ ...bank, balance: "90.00" }, { ...brokerage, balance: "10.00" }],
+    readHistory: (route, account) => route.fulfill({ json: {
+      transactions: [],
+      transfers: transfer ? [{ ...transfer, direction: account.id === bank.id ? "outgoing" : "incoming" }] : [],
+    } }),
+    write: (route, records) => {
+      const request = route.request();
+      assert.equal(new URL(request.url()).pathname, `/transfers/${id}`);
+      if (request.method() === "PATCH") {
+        transfer = { ...request.postDataJSON(), id };
+        records[0] = { ...records[0], balance: "74.60" };
+        records[1] = { ...records[1], balance: "25.40" };
+        return route.fulfill({ json: transfer });
+      }
+      transfer = undefined;
+      records[0] = { ...records[0], balance: "100.00" };
+      records[1] = { ...records[1], balance: "0.00" };
+      return route.fulfill({ status: 204 });
+    },
+  });
+  const history = page.getByRole("region", { name: "Transaction history" });
+  const selector = page.getByLabel("Financial account", { exact: true });
+  const accountsLink = page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Accounts" });
+  const balance = (account, amount) => page.getByRole("row")
+    .filter({ has: page.getByRole("rowheader", { name: new RegExp(account.name) }) })
+    .getByText(amount, { exact: true }).waitFor();
+
+  await balance(bank, "SGD 90.00");
+  await page.getByRole("link", { name: `View history for ${bank.name}` }).click();
+  await history.getByRole("button", { name: /^Edit outgoing transfer/ }).press("Enter");
+  const edit = history.getByRole("region", { name: "Edit transfer" });
+  await edit.getByLabel("Amount (SGD)").fill("25.40");
+  await edit.getByRole("button", { name: "Save transfer" }).press("Enter");
+  await history.getByText("−SGD 25.40", { exact: true }).waitFor();
+
+  await selector.selectOption(brokerage.id);
+  await history.getByText("+SGD 25.40", { exact: true }).waitFor();
+  await accountsLink.click();
+  await balance(bank, "SGD 74.60");
+  await balance(brokerage, "SGD 25.40");
+
+  await page.getByRole("link", { name: `View history for ${brokerage.name}` }).click();
+  await history.getByRole("button", { name: /^Delete incoming transfer/ }).press("Enter");
+  await page.getByRole("dialog", { name: "Delete transfer?" })
+    .getByRole("button", { name: "Delete transfer", exact: true }).press("Enter");
+  const empty = history.getByText("No transactions recorded for this account.");
+  await empty.waitFor();
+  await selector.selectOption(bank.id);
+  await history.getByRole("heading", { name: bank.name }).waitFor();
+  await empty.waitFor();
+  await accountsLink.click();
+  await balance(bank, "SGD 100.00");
+  await balance(brokerage, "SGD 0.00");
+});
+
+test("refreshes the account balance after a transaction is corrected and deleted", async (t) => {
+  const [bank] = historyAccounts;
+  const id = "50000000-0000-4000-8000-000000000028";
+  let transaction = {
+    id, accountId: bank.id, type: "income", category: "Other Income",
+    amount: "12.34", date: "2026-06-02", description: null,
+  };
+  const page = await openWorkspace(t, {
+    path: "/accounts",
+    accounts: [{ ...bank, balance: "12.34" }],
+    readHistory: (route) => route.fulfill({ json: {
+      transactions: transaction ? [transaction] : [], transfers: [],
+    } }),
+    write: (route, records) => {
+      const request = route.request();
+      assert.equal(new URL(request.url()).pathname, `/transactions/${id}`);
+      if (request.method() === "PATCH") {
+        transaction = { ...transaction, ...request.postDataJSON(), id };
+        records[0] = { ...records[0], balance: "15.50" };
+        return route.fulfill({ json: transaction });
+      }
+      transaction = undefined;
+      records[0] = { ...records[0], balance: "0.00" };
+      return route.fulfill({ status: 204 });
+    },
+  });
+  const history = page.getByRole("region", { name: "Transaction history" });
+  const accountsLink = page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Accounts" });
+  const historyLink = page.getByRole("link", { name: `View history for ${bank.name}` });
+  const balance = (amount) => page.getByRole("row")
+    .filter({ has: page.getByRole("rowheader", { name: new RegExp(bank.name) }) })
+    .getByText(amount, { exact: true }).waitFor();
+
+  await balance("SGD 12.34");
+  await historyLink.click();
+  await history.getByRole("button", { name: /^Edit Other Income transaction/ }).press("Enter");
+  const edit = history.getByRole("region", { name: "Edit transaction" });
+  await edit.getByLabel("Amount (SGD)").fill("15.50");
+  await edit.getByRole("button", { name: "Save transaction" }).press("Enter");
+  await history.getByText("+SGD 15.50", { exact: true }).waitFor();
+  await accountsLink.click();
+  await balance("SGD 15.50");
+
+  await historyLink.click();
+  await history.getByRole("button", { name: /^Delete Other Income transaction/ }).press("Enter");
+  await page.getByRole("dialog", { name: "Delete transaction?" })
+    .getByRole("button", { name: "Delete transaction", exact: true }).press("Enter");
+  await history.getByText("No transactions recorded for this account.").waitFor();
+  await accountsLink.click();
+  await balance("SGD 0.00");
+});
+
 test("keeps transaction corrections and deletion retryable after validation and request failures", async (t) => {
   const [bank, brokerage] = historyAccounts;
   const id = "50000000-0000-4000-8000-000000000025";
