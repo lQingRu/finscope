@@ -16,4 +16,4 @@
 ## Environment
 
 - [x] CI passing on `main`
-- [ ] `staging` contains the latest `main` (5 commits behind on 2027-01-01): `git push origin main:staging`
+- [x] `staging` contains the latest `main` (synced 2027-01-01)

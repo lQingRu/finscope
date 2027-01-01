@@ -24,27 +24,28 @@ flowchart LR
 
 API composition wires services to repositories. The workspace plugin authorizes the owner and sets `Cache-Control: no-store` before request validation and feature handlers run. [API composition](../apps/api/src/app/compose.ts) · [Workspace plugin](../apps/api/src/app/workspace.plugin.ts)
 
-| Request flow | Responsibility |
-| --- | --- |
-| `*.schema.ts` and `*.routes.ts` | Define request validation from shared schemas, register endpoints, and translate use-case results into HTTP responses. |
-| `*.service.ts` | Make use-case decisions, including checks that depend on stored records. |
-| `*.repository.ts` | Own SQL, owner scoping, and transactions. For writes, the repository passes transaction-bound operations to the service callback. |
+| Request flow                    | Responsibility                                                                                                                    |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `*.schema.ts` and `*.routes.ts` | Define request validation from shared schemas, register endpoints, and translate use-case results into HTTP responses.            |
+| `*.service.ts`                  | Make use-case decisions, including checks that depend on stored records.                                                          |
+| `*.repository.ts`               | Own SQL, owner scoping, and transactions. For writes, the repository passes transaction-bound operations to the service callback. |
 
 Features own routes by what they do. For example, Transactions owns the account history endpoint and ETF Trades owns the holdings endpoint, even though both URLs sit under `/financial-accounts`.
 
-| Module | Owns |
-| --- | --- |
-| [Financial Accounts](../apps/api/src/financial-accounts) | Account management and reporting summaries. |
-| [Transactions](../apps/api/src/transactions) | Everyday transaction writes and the combined transaction and transfer history. |
-| [Transfers](../apps/api/src/transfers) | Transfers between financial accounts. |
-| [ETF Trades](../apps/api/src/etf-trades) | ETF trades, dated market prices, holdings, and portfolio valuation. |
-| [Account Activity](../apps/api/src/account-activity) | Shared cash queries, saved-trade funding checks, and the owner-scoped write lock. |
+| Module                                                   | Owns                                                                              |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| [Financial Accounts](../apps/api/src/financial-accounts) | Account management and reporting summaries.                                       |
+| [Transactions](../apps/api/src/transactions)             | Everyday transaction writes and the combined transaction and transfer history.    |
+| [Transfers](../apps/api/src/transfers)                   | Transfers between financial accounts.                                             |
+| [ETF Trades](../apps/api/src/etf-trades)                 | ETF trades, dated market prices, holdings, and portfolio valuation.               |
+| [Account Activity](../apps/api/src/account-activity)     | Shared cash queries, saved-trade funding checks, and the owner-scoped write lock. |
 
 ## Frontend module ownership
 
 - The app owns routing, session, and providers. The workspace coordinates features and scopes TanStack Query's cache entries to the signed-in user. [App](../apps/web/src/app) · [Workspace](../apps/web/src/app/routes/workspace.tsx)
 - The session gate loads the workspace JavaScript after it has a session. If that download fails, reloading retries it at the current URL. [Session gate](../apps/web/src/app/session/session-gate.tsx)
-- Transactions uses the `account` search parameter as the source of the selected account. History queries include that account and the applied filters under the signed-in user's cache key. [Router](../apps/web/src/app/routes/router.tsx) · [History queries](../apps/web/src/features/cash-activity/components/account-activity-history.tsx)
+- Transactions and Investments use the `account` search parameter as the source of the selected account. They share how a URL resolves to an eligible account, and Investments offers brokerage accounts only. History and holdings queries include that account under the signed-in user's cache key. [Router](../apps/web/src/app/routes/router.tsx) · [Account selection](../apps/web/src/app/routes/account-selection.tsx) · [History queries](../apps/web/src/features/cash-activity/components/account-activity-history.tsx)
+- A denied workspace, history, or holdings request discards the matching cached records, so earlier values stay hidden until a fresh read succeeds. [Cache discard](../apps/web/src/shared/lib/discard-cached-reads.ts)
 - Features keep their UI, validation, and HTTP calls together. Financial Accounts manages accounts, Cash Activity handles transactions and transfers, Investments handles ETF trades and holdings, and Overview displays reporting and valuation data supplied by the workspace. [Features](../apps/web/src/features)
 - Shared code holds reusable UI and utilities. Global styles own theme tokens, and feature-specific styles live with their views. [Shared code](../apps/web/src/shared) · [Global styles](../apps/web/src/app/styles/globals.css)
 
