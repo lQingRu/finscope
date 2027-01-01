@@ -1034,10 +1034,65 @@
         }
       }
     },
+    "/market-prices": {
+      "post": {
+        "summary": "Save an ETF's dated SGD market price",
+        "description": "A price for an ETF and quote date that already has one replaces it. The latest quote date values the ETF in every brokerage account. Quote dates after today in Singapore are rejected. Recorded trades are unchanged.",
+        "security": [
+          {
+            "supabaseAccessToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketPriceInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The saved market price.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketPrice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An invalid ETF, quote date or price was supplied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EtfTradeValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/UnexpectedError"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuthUnavailable"
+          }
+        }
+      }
+    },
     "/portfolio": {
       "get": {
         "summary": "Read the known SGD portfolio subtotal and valuation completeness",
-        "description": "The known subtotal includes recorded cash. A portfolio with open holdings awaiting price has partial valuation. Unpriced holdings contribute no market value to the known subtotal.",
+        "description": "The known subtotal includes recorded cash and the market value of priced holdings. A portfolio with open holdings awaiting price has partial valuation. Unpriced holdings contribute no market value to the known subtotal.",
         "security": [
           {
             "supabaseAccessToken": []
@@ -2043,6 +2098,78 @@
         ],
         "additionalProperties": false
       },
+      "MarketPriceInput": {
+        "type": "object",
+        "properties": {
+          "ticker": {
+            "type": "string",
+            "pattern": "^[A-Z0-9][A-Z0-9._/-]{0,23}$"
+          },
+          "exchange": {
+            "type": "string",
+            "pattern": "^[A-Z0-9._-]{0,20}$"
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "SGD"
+            ]
+          },
+          "date": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "price": {
+            "type": "string",
+            "pattern": "^(?=.*[1-9])[0-9]{1,12}(?:\\.[0-9]{1,8})?$"
+          }
+        },
+        "required": [
+          "ticker",
+          "exchange",
+          "currency",
+          "date",
+          "price"
+        ],
+        "additionalProperties": false
+      },
+      "MarketPrice": {
+        "type": "object",
+        "properties": {
+          "ticker": {
+            "type": "string",
+            "pattern": "^[A-Z0-9][A-Z0-9._/-]{0,23}$"
+          },
+          "exchange": {
+            "type": "string",
+            "pattern": "^[A-Z0-9._-]{0,20}$"
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "SGD"
+            ]
+          },
+          "date": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "price": {
+            "type": "string",
+            "pattern": "^-?(?:0|[1-9][0-9]*)\\.[0-9]{2,16}$"
+          }
+        },
+        "required": [
+          "ticker",
+          "exchange",
+          "currency",
+          "date",
+          "price"
+        ],
+        "additionalProperties": false
+      },
       "EtfHolding": {
         "type": "object",
         "properties": {
@@ -2085,8 +2212,30 @@
             "type": "string",
             "enum": [
               "awaiting_price",
+              "priced",
               "closed"
             ]
+          },
+          "marketPrice": {
+            "nullable": true,
+            "type": "object",
+            "description": "The latest quote applied to an open holding.",
+            "properties": {
+              "price": {
+                "type": "string",
+                "pattern": "^-?(?:0|[1-9][0-9]*)\\.[0-9]{2,16}$"
+              },
+              "date": {
+                "type": "string",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+              }
+            },
+            "required": [
+              "price",
+              "date"
+            ],
+            "additionalProperties": false
           },
           "marketValue": {
             "nullable": true,
@@ -2109,6 +2258,7 @@
           "fees",
           "realisedPnl",
           "valuation",
+          "marketPrice",
           "marketValue",
           "unrealisedPnl"
         ],
@@ -2155,7 +2305,7 @@
           "knownSubtotal": {
             "type": "string",
             "pattern": "^-?(?:0|[1-9][0-9]*)\\.[0-9]{2,16}$",
-            "description": "Recorded cash in SGD with up to 16 decimal places."
+            "description": "Recorded cash plus the market value of priced holdings, in SGD with up to 16 decimal places."
           },
           "unpricedHoldings": {
             "type": "integer",

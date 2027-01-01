@@ -19,6 +19,7 @@ const tradeDetails = {
   ticker: "ES3", exchange: "SGX", currency: "SGD", type: "buy",
   date: "2026-11-02", quantity: "10", executionPrice: "50", fee: "2",
 };
+const quote = { ticker: "ES3", exchange: "SGX", currency: "SGD", date: "2026-11-10", price: "62" };
 
 async function startWorkspace(onFinish: (cleanup: () => Promise<void>) => void) {
   const pool = new Pool({ connectionString: databaseUrl });
@@ -207,6 +208,7 @@ test("the owner can update and delete trades while historical financial details 
     { method: "POST", url: "/etf-trades", payload: { ...tradeDetails, accountId } },
     { method: "PATCH", url: `/etf-trades/${latest.id}`, payload: { ...tradeDetails, accountId } },
     { method: "DELETE", url: `/etf-trades/${latest.id}` },
+    { method: "POST", url: "/market-prices", payload: quote },
   ] as const;
   for (const request of privateReads) {
     assert.equal((await workspace.app.inject(request)).statusCode, 401);
@@ -387,4 +389,103 @@ test("brokerage and portfolio cash balances retain the full precision of fractio
   const portfolio = await workspace.request("GET", "/portfolio");
   assert.equal(portfolio.statusCode, 200, portfolio.body);
   assert.equal(portfolio.json().knownSubtotal, "2004.2499999999999999");
+});
+
+test("a dated market price values a holding and a price update preserves its recorded trades", {
+  skip: !databaseUrl,
+}, async ({ onTestFinished }) => {
+  const workspace = await startWorkspace(onTestFinished);
+  const accountId = await workspace.openAccount();
+  await workspace.trade(accountId);
+  await workspace.trade(accountId, { executionPrice: "60" });
+
+  const saved = await workspace.request("POST", "/market-prices", quote);
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.deepEqual(saved.json(), { ...quote, price: "62.00" });
+  const priced = await workspace.holdings(accountId);
+  assert.equal(priced.holdings[0].valuation, "priced");
+  assert.deepEqual(priced.holdings[0].marketPrice, { price: "62.00", date: "2026-11-10" });
+  assert.equal(priced.holdings[0].costBasis, "1104.00");
+  assert.equal(priced.holdings[0].marketValue, "1240.00");
+  assert.equal(priced.holdings[0].unrealisedPnl, "136.00");
+
+  const updated = await workspace.request("POST", "/market-prices", { ...quote, price: "63" });
+  assert.equal(updated.statusCode, 200, updated.body);
+  const repriced = await workspace.holdings(accountId);
+  assert.deepEqual(repriced.holdings[0], {
+    ...priced.holdings[0],
+    marketPrice: { price: "63.00", date: "2026-11-10" }, marketValue: "1260.00", unrealisedPnl: "156.00",
+  });
+  assert.deepEqual(repriced.trades, priced.trades);
+
+  const sale = await workspace.trade(accountId, { type: "sell", quantity: "5", executionPrice: "65", fee: "1" });
+  assert.equal(sale.realisedPnl, "48.00");
+  await workspace.request("POST", "/market-prices", quote);
+  const afterSale = await workspace.holdings(accountId);
+  assert.equal(afterSale.holdings[0].marketValue, "930.00");
+  assert.equal(afterSale.holdings[0].unrealisedPnl, "102.00");
+  assert.equal(afterSale.holdings[0].realisedPnl, "48.00");
+  assert.equal(afterSale.holdings[0].fees, "5.00");
+  assert.deepEqual(afterSale.trades[0], sale);
+});
+
+test("the portfolio stays partial until every open holding has a price and then values the latest quotes", {
+  skip: !databaseUrl,
+}, async ({ onTestFinished }) => {
+  const workspace = await startWorkspace(onTestFinished);
+  const accountId = await workspace.openAccount();
+  const other = await workspace.openAccount({ name: "Other broker" });
+  await workspace.trade(accountId);
+  await workspace.trade(other, { quantity: "2", executionPrice: "65", fee: "0" });
+  await workspace.trade(accountId, { ticker: "G3B", quantity: "4", executionPrice: "3", fee: "0" });
+  async function portfolio() {
+    const response = await workspace.request("GET", "/portfolio");
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json();
+  }
+  assert.deepEqual(await portfolio(), { currency: "SGD", valuation: "partial", knownSubtotal: "3356.00", unpricedHoldings: 3 });
+
+  for (const fields of [{}, { date: "2026-11-09", price: "40" }]) {
+    const response = await workspace.request("POST", "/market-prices", { ...quote, ...fields });
+    assert.equal(response.statusCode, 200, response.body);
+  }
+  const { holdings: [priced, awaiting] } = await workspace.holdings(accountId);
+  assert.deepEqual(priced.marketPrice, { price: "62.00", date: "2026-11-10" });
+  assert.equal(priced.marketValue, "620.00");
+  assert.equal(awaiting.ticker, "G3B");
+  assert.equal(awaiting.units, "4");
+  assert.equal(awaiting.costBasis, "12.00");
+  assert.equal(awaiting.valuation, "awaiting_price");
+  assert.equal(awaiting.marketPrice, null);
+  assert.equal(awaiting.marketValue, null);
+  assert.equal(awaiting.unrealisedPnl, null);
+  assert.equal((await workspace.holdings(other)).holdings[0].marketValue, "124.00");
+  assert.deepEqual(await portfolio(), { currency: "SGD", valuation: "partial", knownSubtotal: "4100.00", unpricedHoldings: 1 });
+
+  const last = await workspace.request("POST", "/market-prices", { ...quote, ticker: "g3b", price: "3.5" });
+  assert.equal(last.statusCode, 200, last.body);
+  assert.deepEqual(await portfolio(), { currency: "SGD", valuation: "complete", knownSubtotal: "4114.00", unpricedHoldings: 0 });
+});
+
+test("an invalid market price or another owner's quote leaves the active quote unchanged", {
+  skip: !databaseUrl,
+}, async ({ onTestFinished }) => {
+  const workspace = await startWorkspace(onTestFinished);
+  const outsider = await startWorkspace(onTestFinished);
+  const accountId = await workspace.openAccount();
+  await workspace.trade(accountId);
+  assert.equal((await workspace.request("POST", "/market-prices", quote)).statusCode, 200);
+  const before = await workspace.holdings(accountId);
+
+  for (const [field, value] of [
+    ["price", "0"], ["price", "-1"], ["price", ""], ["price", "abc"],
+    ["date", "2026-02-30"], ["date", ""], ["date", "0000-01-01"], ["date", "9999-12-31"],
+  ]) {
+    const response = await workspace.request("POST", "/market-prices", { ...quote, price: "70", [field]: value });
+    assert.equal(response.statusCode, 400, `${field} ${value}: ${response.body}`);
+    assert.deepEqual(Object.keys(response.json().fieldErrors), [field]);
+  }
+  const foreign = await outsider.request("POST", "/market-prices", { ...quote, date: "2026-11-11", price: "99" });
+  assert.equal(foreign.statusCode, 200, foreign.body);
+  assert.deepEqual(await workspace.holdings(accountId), before);
 });

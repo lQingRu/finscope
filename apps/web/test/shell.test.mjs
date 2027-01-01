@@ -1597,6 +1597,104 @@ test("records an ETF trade without leaving Overview and links to the saved accou
   assert.equal(new URL(page.url()).searchParams.get("holdings"), brokerageAccount.id);
 });
 
+test("values a holding from a dated market price and keeps the portfolio partial until every holding is priced", async (t) => {
+  for (const viewport of [{ width: 1280, height: 900 }, { width: 320, height: 700 }]) {
+    await t.test(`at ${viewport.width}px`, async (t) => {
+      const unpriced = {
+        exchange: "SGX", currency: "SGD", fees: "4.00", realisedPnl: "0.00",
+        valuation: "awaiting_price", marketPrice: null, marketValue: null, unrealisedPnl: null,
+      };
+      const holdings = [
+        { ...unpriced, ticker: "ES3", units: "20", costBasis: "1104.00", averageCost: "55.20" },
+        { ...unpriced, ticker: "G3B", units: "4", costBasis: "12.00", averageCost: "3.00" },
+      ];
+      // API results for the priced holding, taken from the issue's worked example.
+      const valuations = {
+        62: { marketPrice: { price: "62.00" }, marketValue: "1240.00", unrealisedPnl: "136.00" },
+        63: { marketPrice: { price: "63.00" }, marketValue: "1260.00", unrealisedPnl: "156.00" },
+      };
+      const replies = [];
+      const sent = [];
+      const page = await openWorkspace(t, {
+        viewport, accounts: [brokerageAccount], path: `/accounts?holdings=${brokerageAccount.id}`,
+        write: async (route) => {
+          assert.equal(new URL(route.request().url()).pathname, "/market-prices");
+          const input = route.request().postDataJSON();
+          sent.push(input);
+          const rejected = replies.shift();
+          if (rejected) return route.fulfill(rejected);
+          const { marketPrice, ...amounts } = valuations[input.price];
+          Object.assign(holdings.find(({ ticker }) => ticker === input.ticker), amounts, {
+            valuation: "priced", marketPrice: { ...marketPrice, date: input.date },
+          });
+          return route.fulfill({ json: { ...input, price: marketPrice.price } });
+        },
+        beforeGoto: async (page) => {
+          await page.route(`${apiOrigin}/financial-accounts/${brokerageAccount.id}/holdings`, (route) =>
+            route.fulfill({ json: { holdings, trades: [] } }));
+          await page.route(`${apiOrigin}/portfolio`, (route) => route.fulfill({ json: {
+            currency: "SGD", knownSubtotal: "2136.00", valuation: "partial",
+            unpricedHoldings: holdings.filter(({ valuation }) => valuation === "awaiting_price").length,
+          } }));
+        },
+      });
+      const priced = page.getByRole("article").filter({ hasText: "ES3 · SGX" });
+      const waiting = page.getByRole("article").filter({ hasText: "G3B · SGX" });
+      // Currency formatting separates the code and amount with a non-breaking space.
+      const metric = async (card, label) =>
+        (await card.locator("dl > div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd").innerText()).replace("\u00a0", " ");
+      const date = priced.getByLabel("Quote date");
+      const price = priced.getByLabel("Market price per unit (SGD)");
+      const save = priced.getByRole("button", { name: "Save price" });
+      await priced.getByText("Awaiting price").waitFor();
+
+      await priced.getByRole("button", { name: "Enter price for ES3 · SGX" }).press("Enter");
+      await date.and(page.locator(":focus")).waitFor();
+      await date.fill("2026-06-10");
+      await price.fill("0");
+      await price.press("Enter");
+      await priced.getByText("Enter a positive SGD price").waitFor();
+      await price.fill("62");
+      await date.fill("9999-12-31");
+      await save.click();
+      await priced.getByText("Enter a quote date on or before today.").waitFor();
+      assert.deepEqual(sent, []);
+
+      await date.fill("2026-06-10");
+      replies.push({ status: 503, json: { status: "unavailable" } });
+      await save.click();
+      await priced.getByRole("alert").filter({ hasText: "couldn’t confirm the price was saved" }).waitFor();
+      await save.click();
+      await priced.getByRole("status").filter({ hasText: "Saved SGD 62.00 for 10 Jun 2026." }).waitFor();
+      await priced.getByRole("button", { name: "Update price for ES3 · SGX" }).and(page.locator(":focus")).waitFor();
+      assert.equal(await metric(priced, "Market price per unit"), "SGD 62.00");
+      assert.equal(await metric(priced, "Market value"), "SGD 1,240.00");
+      assert.equal(await metric(priced, "Unrealised P&L"), "SGD 136.00");
+      await priced.getByText("Priced on 10 Jun 2026").waitFor();
+
+      await priced.getByRole("button", { name: "Update price for ES3 · SGX" }).press("Enter");
+      await date.fill("2026-06-10");
+      await price.fill("63");
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+      await save.click();
+      await priced.getByRole("status").filter({ hasText: "Saved SGD 63.00" }).waitFor();
+      assert.equal(await metric(priced, "Market value"), "SGD 1,260.00");
+      assert.equal(await metric(priced, "Unrealised P&L"), "SGD 156.00");
+      assert.equal(await metric(priced, "Units"), "20");
+      assert.equal(await metric(priced, "Remaining cost basis"), "SGD 1,104.00");
+
+      await waiting.getByText("Awaiting price").waitFor();
+      assert.equal(await metric(waiting, "Units"), "4");
+      assert.equal(await metric(waiting, "Remaining cost basis"), "SGD 12.00");
+      assert.equal(await metric(waiting, "Market value"), "—");
+      assert.deepEqual(sent.at(-1), { ticker: "ES3", exchange: "SGX", currency: "SGD", date: "2026-06-10", price: "63" });
+
+      await page.goto(address);
+      await page.getByText("Partial valuation · 1 holding awaiting a price").waitFor();
+    });
+  }
+});
+
 test("edits and deletes eligible accounts on the Accounts destination", async (t) => {
   const linked = { ...brokerageAccount, earliestActivityDate: "2026-06-01" };
   const page = await openWorkspace(t, {

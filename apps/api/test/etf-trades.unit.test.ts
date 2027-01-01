@@ -22,6 +22,7 @@ function serviceWithWrites(overrides: Partial<EtfTradeWrites>, openingBalance = 
   return createEtfTradeService({
     readHoldingsSnapshot: unexpected,
     readPortfolioSnapshot: unexpected,
+    saveMarketPrice: unexpected,
     withWrite: async (ownerUserId, run) => {
       assert.equal(ownerUserId, owner);
       return run({

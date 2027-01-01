@@ -1,5 +1,8 @@
-import { tradeBeforeOpeningMessage } from "@finscope/contracts/etf-trades";
-import type { BrokerageHoldings, EtfTrade, EtfTradeConflict, EtfTradeInput, PortfolioValuation } from "@finscope/contracts/etf-trades";
+import { futureQuoteMessage, tradeBeforeOpeningMessage } from "@finscope/contracts/etf-trades";
+import type {
+  BrokerageHoldings, EtfTrade, EtfTradeConflict, EtfTradeInput, MarketPrice, MarketPriceInput, PortfolioValuation,
+} from "@finscope/contracts/etf-trades";
+import { singaporeCalendarDate } from "@finscope/contracts/financial-accounts";
 import { validateTradeFunding } from "../account-activity/trade-funding.service.ts";
 import { SgdDecimal, formatSgd } from "../sgd.ts";
 import { calculateTradeAmounts, summarizeHolding } from "./accounting.ts";
@@ -24,6 +27,10 @@ type SaveResult =
   | { status: "not_found" }
   | { status: "invalid_request"; fieldErrors: { accountId?: string; date?: string } }
   | EtfTradeConflict;
+
+type SaveMarketPriceResult =
+  | { status: "saved"; marketPrice: MarketPrice }
+  | { status: "invalid_request"; fieldErrors: { date: string } };
 
 const historical = {
   status: "historical_trade",
@@ -111,6 +118,15 @@ export function createEtfTradeService(repository: EtfTradeRepository) {
         return "deleted";
       });
     },
+    async saveMarketPrice(ownerUserId: string, input: MarketPriceInput): Promise<SaveMarketPriceResult> {
+      // A mistyped future date would otherwise stay the latest quote until that day arrives.
+      if (input.date > singaporeCalendarDate()) {
+        return { status: "invalid_request", fieldErrors: { date: futureQuoteMessage } };
+      }
+      const { currency, ...quote } = input;
+      const { ticker, exchange, date, price } = await repository.saveMarketPrice({ ...quote, ownerUserId });
+      return { status: "saved", marketPrice: { ticker, exchange, currency, date, price: formatSgd(price) } };
+    },
     async readHoldings(ownerUserId: string, accountId: string): Promise<BrokerageHoldings | undefined> {
       const snapshot = await repository.readHoldingsSnapshot(ownerUserId, accountId);
       if (!snapshot) return undefined;
@@ -122,11 +138,13 @@ export function createEtfTradeService(repository: EtfTradeRepository) {
     },
     async readPortfolio(ownerUserId: string): Promise<PortfolioValuation> {
       const { positions, cash } = await repository.readPortfolioSnapshot(ownerUserId);
-      const unpricedHoldings = positions.filter(({ units }) => new SgdDecimal(units).gt(0)).length;
+      const holdings = positions.map(summarizeHolding);
+      const unpricedHoldings = holdings.filter(({ valuation }) => valuation === "awaiting_price").length;
+      const knownSubtotal = holdings.reduce((total, { marketValue }) => total.plus(marketValue ?? 0), new SgdDecimal(cash));
       return {
         currency: "SGD",
         valuation: unpricedHoldings ? "partial" : "complete",
-        knownSubtotal: formatSgd(cash),
+        knownSubtotal: formatSgd(knownSubtotal),
         unpricedHoldings,
       };
     },

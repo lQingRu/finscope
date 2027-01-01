@@ -1,7 +1,9 @@
 import { asc } from "drizzle-orm";
-import { bigint, date, numeric, pgSchema, text, uuid } from "drizzle-orm/pg-core";
+import { bigint, date, numeric, pgSchema, primaryKey, text, uuid } from "drizzle-orm/pg-core";
 
-export const etfTrades = pgSchema("finscope_private").table("etf_trades", {
+const privateSchema = pgSchema("finscope_private");
+
+export const etfTrades = privateSchema.table("etf_trades", {
   id: uuid().defaultRandom().primaryKey(),
   ownerUserId: uuid("owner_user_id").notNull(),
   accountId: uuid("account_id").notNull(),
@@ -22,6 +24,14 @@ export const etfTrades = pgSchema("finscope_private").table("etf_trades", {
   costBasisChange: numeric("cost_basis_change").notNull(),
   realisedPnl: numeric("realised_pnl"),
 });
+
+export const marketPrices = privateSchema.table("market_prices", {
+  ownerUserId: uuid("owner_user_id").notNull(),
+  ticker: text().notNull(),
+  exchange: text().notNull(),
+  date: date().notNull(),
+  price: numeric({ precision: 20, scale: 8 }).notNull(),
+}, (table) => [primaryKey({ columns: [table.ownerUserId, table.ticker, table.exchange, table.date] })]);
 
 export function tradeChronology(direction = asc) {
   return [direction(etfTrades.date), direction(etfTrades.entryOrder)];

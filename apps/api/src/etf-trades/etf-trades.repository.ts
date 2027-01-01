@@ -5,13 +5,17 @@ import { readCashEntries, readKnownPortfolioCash } from "../account-activity/cas
 import { retainDeletedActivity } from "../audit/activity-deletions.ts";
 import { accounts } from "../financial-accounts/table.ts";
 import type { TradeAmounts } from "./accounting.ts";
-import { etfTrades, tradeChronology } from "./table.ts";
+import { etfTrades, marketPrices, tradeChronology } from "./table.ts";
 
 export type TradeRow = typeof etfTrades.$inferSelect;
 type TradeValues = Omit<typeof etfTrades.$inferInsert, "id" | "ownerUserId">;
 type TradeContext = Pick<TradeRow, "purpose" | "strategy" | "tags" | "notes">;
 
-function readPositions(db: Pick<NodePgDatabase, "select">, ownerUserId: string, accountId?: string) {
+function readPositions(db: Pick<NodePgDatabase, "select" | "selectDistinctOn">, ownerUserId: string, accountId?: string) {
+  const latest = db.selectDistinctOn([marketPrices.ticker, marketPrices.exchange], {
+    ticker: marketPrices.ticker, exchange: marketPrices.exchange, price: marketPrices.price, date: marketPrices.date,
+  }).from(marketPrices).where(eq(marketPrices.ownerUserId, ownerUserId))
+    .orderBy(marketPrices.ticker, marketPrices.exchange, desc(marketPrices.date)).as("latest_price");
   return db.select({
     ticker: etfTrades.ticker,
     exchange: etfTrades.exchange,
@@ -19,9 +23,13 @@ function readPositions(db: Pick<NodePgDatabase, "select">, ownerUserId: string, 
     cost: sql<string>`sum(${etfTrades.costBasisChange})`,
     fees: sql<string>`sum(${etfTrades.fee})`,
     realised: sql<string>`coalesce(sum(${etfTrades.realisedPnl}), 0)`,
-  }).from(etfTrades).where(and(
+    marketPrice: { price: latest.price, date: latest.date },
+  }).from(etfTrades).leftJoin(latest, and(
+    eq(latest.ticker, etfTrades.ticker), eq(latest.exchange, etfTrades.exchange),
+  )).where(and(
     eq(etfTrades.ownerUserId, ownerUserId), accountId ? eq(etfTrades.accountId, accountId) : undefined,
-  )).groupBy(etfTrades.accountId, etfTrades.ticker, etfTrades.exchange).orderBy(etfTrades.ticker, etfTrades.exchange);
+  )).groupBy(etfTrades.accountId, etfTrades.ticker, etfTrades.exchange, latest.price, latest.date)
+    .orderBy(etfTrades.ticker, etfTrades.exchange);
 }
 
 function tradeScope(ownerUserId: string, accountId: string) {
@@ -79,6 +87,13 @@ export function createEtfTradeRepository(db: NodePgDatabase) {
   return {
     withWrite<T>(ownerUserId: string, run: (write: EtfTradeWrites) => Promise<T>) {
       return withOwnerActivityWrite(db, ownerUserId, (write) => run(tradeWrites(write, ownerUserId)));
+    },
+    async saveMarketPrice(values: typeof marketPrices.$inferInsert) {
+      const [row] = await db.insert(marketPrices).values(values).onConflictDoUpdate({
+        target: [marketPrices.ownerUserId, marketPrices.ticker, marketPrices.exchange, marketPrices.date],
+        set: { price: values.price },
+      }).returning();
+      return row;
     },
     async readHoldingsSnapshot(ownerUserId: string, accountId: string) {
       return db.transaction(async (snapshot) => {

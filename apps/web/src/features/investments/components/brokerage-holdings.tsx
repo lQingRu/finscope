@@ -6,6 +6,7 @@ import type { LabeledAccount } from "../../financial-accounts/account-labels";
 import { Button } from "../../../shared/ui/button";
 import { deleteEtfTrade, EtfTradeApiError, getBrokerageHoldings } from "../api/etf-trade-api";
 import { EtfTradeForm } from "./etf-trade-form";
+import { MarketPriceForm } from "./market-price-form";
 import { formatDate, formatSgd, formatPreciseSgd } from "../../../shared/utils/financial-format";
 
 type HoldingProps = {
@@ -118,6 +119,66 @@ function TradeHistoryEntry({ account, token, queryKey, trade, onDeleted }: Holdi
   );
 }
 
+function HoldingCard({ account, token, queryKey, holding, trades, onTradeDeleted }: HoldingProps & {
+  holding: EtfHolding;
+  trades: EtfTrade[];
+  onTradeDeleted: () => void;
+}) {
+  const [pricing, setPricing] = useState(false);
+  const [notice, setNotice] = useState("");
+  const priceButton = useRef<HTMLButtonElement>(null);
+  const { marketPrice } = holding;
+  const name = securityName(holding);
+  const priceAction = marketPrice ? "Update price" : "Enter price";
+
+  function finishPricing() {
+    setPricing(false);
+    priceButton.current?.focus();
+  }
+
+  return (
+    <article className="min-w-0 rounded-lg border border-line p-4">
+      <header className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="break-words font-semibold">{name}</h3>
+        <span className="text-sm text-muted">{marketPrice
+          ? <>Priced on <time dateTime={marketPrice.date}>{formatDate(marketPrice.date)}</time></>
+          : holding.valuation === "closed" ? "Closed position" : "Awaiting price"}</span>
+      </header>
+      <Metrics entries={[
+        ["Units", holding.units],
+        ["Remaining cost basis", formatPreciseSgd(holding.costBasis)],
+        ["Average cost per unit", holding.averageCost === null ? "—" : formatPreciseSgd(holding.averageCost)],
+        ["Total fees", formatSgd(holding.fees)],
+        ["Realised P&L", formatPreciseSgd(holding.realisedPnl)],
+        ["Market price per unit", marketPrice ? formatPreciseSgd(marketPrice.price) : "—"],
+        ["Market value", holding.marketValue === null ? "—" : formatPreciseSgd(holding.marketValue)],
+        ["Unrealised P&L", holding.unrealisedPnl === null ? "—" : formatPreciseSgd(holding.unrealisedPnl)],
+      ]} />
+      {holding.valuation !== "closed" && (
+        <Button ref={priceButton} className="mt-3" variant="outline" aria-label={`${priceAction} for ${name}`}
+          aria-expanded={pricing} onClick={() => { setNotice(""); setPricing(true); }}>{priceAction}</Button>
+      )}
+      {pricing && (
+        <MarketPriceForm holding={holding} name={name} token={token} queryKey={queryKey} onCancel={finishPricing}
+          onSaved={(saved) => {
+            const later = marketPrice && marketPrice.date > saved.date
+              ? ` The valuation still uses the later quote from ${formatDate(marketPrice.date)}.` : "";
+            setNotice(`Saved ${formatPreciseSgd(saved.price)} for ${formatDate(saved.date)}.${later}`);
+            finishPricing();
+          }} />
+      )}
+      {notice && <p role="status" className="mt-3 text-sm text-positive">{notice}</p>}
+      <details className="mt-4 border-t border-line pt-3">
+        <summary className="min-h-9 cursor-pointer text-sm font-semibold">Trades and cash movements</summary>
+        <ul className="divide-y divide-line">
+          {trades.map((trade) => <TradeHistoryEntry key={trade.id} account={account} token={token} queryKey={queryKey}
+            trade={trade} onDeleted={onTradeDeleted} />)}
+        </ul>
+      </details>
+    </article>
+  );
+}
+
 export function BrokerageHoldings({ account, token, queryKey, onClose }: HoldingProps & { onClose: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [notice, setNotice] = useState("");
@@ -144,29 +205,10 @@ export function BrokerageHoldings({ account, token, queryKey, onClose }: Holding
       {holdings.data?.holdings.length === 0 && <p className="text-sm text-muted">No ETF trades recorded in this brokerage account.</p>}
       <div className="grid gap-3">
         {holdings.data?.holdings.map((holding) => (
-          <article key={JSON.stringify([holding.ticker, holding.exchange])} className="min-w-0 rounded-lg border border-line p-4">
-            <header className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="break-words font-semibold">{securityName(holding)}</h3>
-              <span className="text-sm text-muted">{holding.valuation === "awaiting_price" ? "Awaiting price" : "Closed position"}</span>
-            </header>
-            <Metrics entries={[
-              ["Units", holding.units],
-              ["Remaining cost basis", formatPreciseSgd(holding.costBasis)],
-              ["Average cost per unit", holding.averageCost === null ? "—" : formatPreciseSgd(holding.averageCost)],
-              ["Total fees", formatSgd(holding.fees)],
-              ["Realised P&L", formatPreciseSgd(holding.realisedPnl)],
-              ["Market value", holding.marketValue === null ? "—" : formatPreciseSgd(holding.marketValue)],
-              ["Unrealised P&L", holding.unrealisedPnl === null ? "—" : formatPreciseSgd(holding.unrealisedPnl)],
-            ]} />
-            <details className="mt-4 border-t border-line pt-3">
-              <summary className="min-h-9 cursor-pointer text-sm font-semibold">Trades and cash movements</summary>
-              <ul className="divide-y divide-line">
-                {holdings.data.trades.filter((trade) => trade.ticker === holding.ticker && trade.exchange === holding.exchange)
-                  .map((trade) => <TradeHistoryEntry key={trade.id} account={account} token={token} queryKey={queryKey} trade={trade}
-                    onDeleted={() => { setNotice("Trade deleted."); heading.current?.focus(); }} />)}
-              </ul>
-            </details>
-          </article>
+          <HoldingCard key={JSON.stringify([holding.ticker, holding.exchange])} account={account} token={token} queryKey={queryKey}
+            holding={holding}
+            trades={holdings.data.trades.filter((trade) => trade.ticker === holding.ticker && trade.exchange === holding.exchange)}
+            onTradeDeleted={() => { setNotice("Trade deleted."); heading.current?.focus(); }} />
         ))}
       </div>
     </section>

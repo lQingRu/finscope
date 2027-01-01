@@ -37,6 +37,14 @@ export const etfTradeRoutes: FastifyPluginAsync<{ service: EtfTradeService }> = 
     return reply.code(204).send();
   });
 
+  api.post("/market-prices", etfTradeSchemas.marketPrice, async (request, reply) => {
+    const responses = etfTradeResponses.marketPrice;
+    const result = await service.saveMarketPrice(request.getDecorator<string>("workspaceOwnerId"), request.body);
+    return result.status === "saved"
+      ? reply.send(responses[200].parse(result.marketPrice))
+      : reply.code(400).send(responses[400].parse(result));
+  });
+
   api.get("/financial-accounts/:accountId/holdings", etfTradeSchemas.holdings, async (request, reply) => {
     const responses = etfTradeResponses.holdings;
     const result = await service.readHoldings(request.getDecorator<string>("workspaceOwnerId"), request.params.accountId);

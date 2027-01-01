@@ -37,7 +37,7 @@ Features own routes by what they do. For example, Transactions owns the account 
 | [Financial Accounts](../apps/api/src/financial-accounts) | Account management and reporting summaries. |
 | [Transactions](../apps/api/src/transactions) | Everyday transaction writes and the combined transaction and transfer history. |
 | [Transfers](../apps/api/src/transfers) | Transfers between financial accounts. |
-| [ETF Trades](../apps/api/src/etf-trades) | ETF trades, holdings, and portfolio valuation. |
+| [ETF Trades](../apps/api/src/etf-trades) | ETF trades, dated market prices, holdings, and portfolio valuation. |
 | [Account Activity](../apps/api/src/account-activity) | Shared cash queries, saved-trade funding checks, and the owner-scoped write lock. |
 
 ## Frontend module ownership
@@ -51,7 +51,7 @@ Features own routes by what they do. For example, Transactions owns the account 
 ## Financial records and invariants
 
 - A financial account has a dated opening balance. Activity must respect the account's opening date. Transfers appear in both accounts' histories and are excluded from everyday income and expenses. [Migrations](../apps/api/drizzle) · [Cashflow summary](../apps/api/src/financial-accounts/summary.ts)
-- ETF trades belong to brokerage accounts. Corrections must preserve cash funding and available units for affected later trades. Holdings use weighted-average cost and remain unpriced when a market price is missing. [Trade funding](../apps/api/src/account-activity/trade-funding.service.ts) · [ETF accounting](../apps/api/src/etf-trades/accounting.ts)
+- ETF trades belong to brokerage accounts. Corrections must preserve cash funding and available units for affected later trades. Holdings use weighted-average cost. The latest dated market price for an ETF values its open holdings in every brokerage account, and a holding without one remains unpriced. Saving a price never changes recorded trades. [Trade funding](../apps/api/src/account-activity/trade-funding.service.ts) · [ETF accounting](../apps/api/src/etf-trades/accounting.ts)
 - Activity writes use an owner-scoped PostgreSQL advisory lock. Keep write checks and the change in the same transaction. Deleting a transaction, transfer, or ETF trade also writes a retained deletion record in that transaction. [Activity lock](../apps/api/src/account-activity/activity-lock.ts) · [Deletion records](../apps/api/src/audit/activity-deletions.ts)
 
 [Glossary](../GLOSSARY.md) · [Product requirements](product-requirements.md) · [Testing and verification](standards/testing.md) · [Engineering standards](standards/playbook/README.md)
