@@ -769,6 +769,14 @@ test("offers another brokerage account when the selected one is removed", async 
   await page.getByText("No ETF trades recorded in this brokerage account.").waitFor();
 });
 
+test("requires sign-in to open an Investments URL", async (t) => {
+  const page = await openWorkspace(t, {
+    path: `/investments?account=${historyAccounts[1].id}`, signedIn: false, accounts: historyAccounts,
+  });
+  await page.getByRole("heading", { name: "Sign in to FinScope" }).waitFor();
+  assert.equal(await page.getByRole("region", { name: "Brokerage holdings" }).count(), 0);
+});
+
 test("requires sign-in to open a Transactions URL", async (t) => {
   const page = await openWorkspace(t, {
     path: `/transactions?account=${historyAccounts[0].id}`, signedIn: false, accounts: historyAccounts,
