@@ -23,7 +23,7 @@ export function Investments({
   const headingId = useId();
   const brokerages = accounts.filter(({ type }) => type === "brokerage");
   const selection = useAccountSelection("/investments", accountId, brokerages);
-  const account = brokerages.find(({ id }) => id === selection.account?.id);
+  const { account } = selection;
 
   return (
     <div className="min-w-0">
@@ -38,7 +38,8 @@ export function Investments({
           empty={
             <>
               <StateMessage kind="empty">
-                No brokerage accounts yet. Open a brokerage account to see its holdings and ETF trades.
+                No brokerage accounts yet. Open a brokerage account to see its holdings and ETF
+                trades.
               </StateMessage>
               <Link
                 to="/accounts"

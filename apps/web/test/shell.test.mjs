@@ -412,6 +412,19 @@ function fitsViewport(page) {
   return page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
 }
 
+function signStaysWithAmount(value) {
+  return value.evaluate((element) => {
+    const text = element.firstChild;
+    const top = (offset) => {
+      const range = document.createRange();
+      range.setStart(text, offset);
+      range.setEnd(text, offset + 1);
+      return range.getBoundingClientRect().top;
+    };
+    return text.data.startsWith("-") && top(0) === top(1);
+  });
+}
+
 function metricValue(scope, label) {
   return scope.getByText(label, { exact: true }).locator("xpath=following-sibling::dd");
 }
@@ -514,7 +527,8 @@ test("shows exact holdings and trades for long names and large values at every w
     path: `/investments?account=${account.id}`, accounts: [account],
     readHoldings: (route) => route.fulfill({ json: {
       holdings: [
-        { ...openHolding, ticker, units: "0.00000001", costBasis: "999999999999.1234567890123456" },
+        { ...openHolding, ticker, units: "0.00000001", costBasis: "999999999999.1234567890123456",
+          realisedPnl: "-999999999999.1234567890123456" },
         { ...openHolding, ticker: "CLOSED", units: "0", costBasis: "0.00", averageCost: null, valuation: "closed",
           marketValue: "0.00", unrealisedPnl: "0.00" },
       ],
@@ -524,7 +538,8 @@ test("shows exact holdings and trades for long names and large values at every w
   const holding = page.getByRole("article").filter({ hasText: ticker });
   await holding.getByText("Awaiting price").waitFor();
   await page.getByRole("article").filter({ hasText: "CLOSED" }).getByText("Closed position").waitFor();
-  await page.getByText("-SGD 999,999,999,999.9912345678901234", { exact: true }).waitFor();
+  const cash = page.getByText("-SGD 999,999,999,999.9912345678901234", { exact: true });
+  await cash.waitFor();
   const summary = holding.locator("> dl");
   assert.equal(await metricValue(summary, "Units").textContent(), "0.00000001");
   assert.match(await metricValue(summary, "Remaining cost basis").textContent(), /^SGD\s999,999,999,999\.1234567890123456$/);
@@ -543,6 +558,8 @@ test("shows exact holdings and trades for long names and large values at every w
   for (const width of [1440, 1024, 768, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     assert.equal(await fitsViewport(page), true, `Page width at ${width}px`);
+    assert.equal(await signStaysWithAmount(cash), true, `Cash sign at ${width}px`);
+    assert.equal(await signStaysWithAmount(metricValue(summary, "Realised P&L")), true, `P&L sign at ${width}px`);
   }
   await entry.getByRole("button", { name: "Cancel" }).press("Enter");
   await entry.getByRole("button", { name: "Edit trade" }).and(page.locator(":focus")).waitFor();
@@ -668,6 +685,42 @@ test("refreshes the holdings when a trade disappeared before its correction or d
       await holdings.getByRole("alert").filter({ hasText: "This trade is no longer available." }).waitFor();
       await holdings.getByText("No ETF trades recorded in this brokerage account.").waitFor();
       await holdings.getByRole("heading", { name: brokerage.name, exact: true }).and(page.locator(":focus")).waitFor();
+    });
+  }
+});
+
+test("requires fresh holdings after a trade correction or deletion is denied", async (t) => {
+  const [, brokerage] = historyAccounts;
+  for (const [method, action] of [["PATCH", "save"], ["DELETE", "delete"]]) {
+    await t.test(method, async (t) => {
+      let holdingsStatus = 200;
+      const page = await openWorkspace(t, {
+        path: `/investments?account=${brokerage.id}`, accounts: [brokerage],
+        readHoldings: (route) => holdingsStatus === 200
+          ? route.fulfill({ json: { holdings: [openHolding], trades: [buyTrade] } })
+          : route.fulfill({ status: holdingsStatus, json: { status: "unavailable" } }),
+        write: (route) => {
+          assert.equal(route.request().method(), method);
+          holdingsStatus = 503;
+          return route.fulfill({ status: 403, json: { status: "forbidden" } });
+        },
+      });
+      const holdings = page.getByRole("region", { name: "Brokerage holdings" });
+      await holdings.getByText("Trades and cash movements").click();
+      if (method === "PATCH") {
+        await holdings.getByRole("button", { name: "Edit trade" }).click();
+        await holdings.getByLabel("Quantity").fill("4");
+        await holdings.getByRole("button", { name: "Save changes" }).click();
+      } else {
+        await holdings.getByRole("button", { name: "Delete trade" }).click();
+        await page.getByRole("dialog").getByRole("button", { name: "Delete trade" }).click();
+      }
+      await holdings.getByRole("alert").filter({ hasText: `FinScope couldn’t ${action} this trade because access was denied.` }).waitFor();
+      await holdings.getByRole("alert").filter({ hasText: "FinScope couldn’t load these holdings." }).waitFor();
+      assert.equal(await holdings.getByRole("article").count(), 0);
+      holdingsStatus = 200;
+      await holdings.getByRole("button", { name: "Try again" }).press("Enter");
+      await holdings.getByRole("article").waitFor();
     });
   }
 });
