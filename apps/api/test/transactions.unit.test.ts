@@ -6,9 +6,13 @@ import { createTransactionService } from "../src/transactions/transactions.servi
 const owner = "owner";
 const id = "transaction";
 const input = {
-  accountId: "destination", type: "income", category: "Salary", amount: "100.00", date: "2026-11-01",
+  accountId: "destination",
+  type: "income",
+  category: "Salary",
+  amount: "100.00",
+  date: "2026-11-01",
 } as const;
-const saved = { ...input, id, description: null };
+const saved = { ...input, id, needOrWant: null, description: null };
 
 function serviceWithWrites(overrides: Partial<TransactionWrites>) {
   const unexpected = async () => assert.fail("Unexpected repository call");
@@ -38,7 +42,8 @@ test("a transaction before the locked opening date is rejected before writing", 
   });
 
   assert.deepEqual(await service.recordTransaction(owner, input), {
-    status: "before_opening", openingDate: "2026-11-02",
+    status: "before_opening",
+    openingDate: "2026-11-02",
   });
 });
 
@@ -61,7 +66,10 @@ test("a correction checks funding for both accounts after saving", async () => {
     },
   });
 
-  assert.deepEqual(await service.correctTransaction(owner, id, input), { status: "saved", transaction: saved });
+  assert.deepEqual(await service.correctTransaction(owner, id, input), {
+    status: "saved",
+    transaction: saved,
+  });
   assert.deepEqual(fundedAccounts, [input.accountId, "original"]);
 });
 
@@ -71,15 +79,20 @@ test("a funding failure rejects deletion before an audit record is retained", as
     readTradeFunding: async (accountId) => {
       assert.equal(accountId, input.accountId);
       return {
-        openingBalance: "0.00", cash: [],
-        trades: [{ id: "trade", ticker: "ES3", date: input.date, type: "buy", cashMovement: "-10.00" }],
+        openingBalance: "0.00",
+        cash: [],
+        trades: [
+          { id: "trade", ticker: "ES3", date: input.date, type: "buy", cashMovement: "-10.00" },
+        ],
       };
     },
   });
 
   await assert.rejects(service.deleteTransaction(owner, id), {
     conflict: {
-      status: "insufficient_cash", shortfall: "10.00", affectedTradeId: "trade",
+      status: "insufficient_cash",
+      shortfall: "10.00",
+      affectedTradeId: "trade",
       message: "Purchase of ES3 on 2026-11-01 needs 10.00 SGD more brokerage cash.",
     },
   });

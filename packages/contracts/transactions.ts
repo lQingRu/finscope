@@ -7,9 +7,17 @@ import { transferHistoryEntry } from "@finscope/contracts/transfers";
 
 export const transactionTypes = ["income", "expense"] as const;
 export const incomeCategories = ["Salary", "Other Income"] as const;
-export const expenseCategories = ["Food", "Transport", "Shopping", "Bills", "Other Expense"] as const;
+export const expenseCategories = [
+  "Transport", "Food", "Shopping", "Personal Care", "Entertainment", "Insurance", "Health", "Gifts", "Home",
+  "Travel", "Others",
+] as const;
 export const transactionCategories = { income: incomeCategories, expense: expenseCategories };
-export const defaultTransactionCategory = { income: "Other Income", expense: "Other Expense" } as const;
+export const defaultTransactionCategory = { income: "Other Income", expense: "Others" } as const;
+export const needOrWantOptions = ["Need", "Want"] as const;
+export const defaultNeedOrWant: Record<(typeof expenseCategories)[number], (typeof needOrWantOptions)[number]> = {
+  Transport: "Need", Food: "Need", Shopping: "Need", "Personal Care": "Need", Entertainment: "Want",
+  Insurance: "Need", Health: "Need", Gifts: "Want", Home: "Need", Travel: "Want", Others: "Need",
+};
 
 export const transactionDate = calendarDateSchema(
   "Enter a valid transaction date.",
@@ -19,12 +27,14 @@ const transactionType = z.enum(transactionTypes, { error: "Select income or expe
 const transactionCategory = z.enum([...incomeCategories, ...expenseCategories], {
   error: "Select a category for this transaction type.",
 });
+const needOrWant = z.enum(needOrWantOptions, { error: "Select Need or Want." });
 const transactionFields = z.strictObject({
   accountId: z.uuid("Select a financial account."),
   type: transactionType,
   amount: positiveSgdInput,
   date: transactionDate,
   category: transactionCategory,
+  needOrWant: needOrWant.optional(),
   description: z.string().trim().refine((value) => !value.includes("\0"), "Enter a description without null characters.").optional(),
 });
 
@@ -39,10 +49,17 @@ export const transactionHistoryQuery = z.strictObject({
 export const transactionInput = transactionFields.refine(
   ({ type, category }) => transactionCategories[type].some((allowed) => allowed === category),
   { path: ["category"], error: "Select a category for this transaction type." },
+).refine(
+  ({ type, needOrWant }) => type !== "expense" || needOrWant !== undefined,
+  { path: ["needOrWant"], error: "Select Need or Want." },
+).refine(
+  ({ type, needOrWant }) => type !== "income" || needOrWant === undefined,
+  { path: ["needOrWant"], error: "Income cannot be a Need or a Want." },
 );
 const savedTransaction = transactionFields.extend({
   id: z.uuid(),
   amount: savedPositiveSgd,
+  needOrWant: needOrWant.nullable(),
   description: z.string().nullable(),
 });
 
@@ -52,6 +69,7 @@ const transactionFieldErrors = z.object({
   amount: z.string().optional(),
   date: z.string().optional(),
   category: z.string().optional(),
+  needOrWant: z.string().optional(),
   description: z.string().optional(),
 });
 

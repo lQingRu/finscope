@@ -369,7 +369,7 @@ test("hides the previous account's history while the newly selected account load
       return route.fulfill({ json: {
         transactions: [{
           id: account.id === bank.id ? "50000000-0000-4000-8000-000000000012" : "50000000-0000-4000-8000-000000000013",
-          accountId: account.id, type: "income", category: "Other Income", amount: "25.00", date: "2026-06-02",
+          accountId: account.id, needOrWant: null, type: "income", category: "Other Income", amount: "25.00", date: "2026-06-02",
           description: account.id === bank.id ? bankDescription : brokerageDescription,
         }],
         transfers: [],
@@ -794,7 +794,7 @@ test("shows exact transaction and transfer amounts in a responsive history table
     readHistory: (route) => route.fulfill({ json: {
       transactions: [{
         id: "50000000-0000-4000-8000-000000000021", accountId: bank.id, type: "expense",
-        category: "Food", amount: "999999999999.99", date: "2026-06-02", description: "Restaurant",
+        needOrWant: "Need", category: "Food", amount: "999999999999.99", date: "2026-06-02", description: "Restaurant",
       }],
       transfers: [{
         id: "50000000-0000-4000-8000-000000000022", sourceAccountId: brokerage.id,
@@ -849,11 +849,68 @@ test("shows exact transaction and transfer amounts in a responsive history table
   await remove.and(page.locator(":focus")).waitFor();
 });
 
+test("prefills Need or Want from the expense category and lets the owner change it", async (t) => {
+  const [bank] = historyAccounts;
+  const sent = [];
+  const page = await openWorkspace(t, {
+    path: `/transactions?account=${bank.id}`,
+    accounts: historyAccounts,
+    write: async (route) => {
+      const input = route.request().postDataJSON();
+      sent.push(input);
+      return route.fulfill({ status: 201, json: {
+        ...input, id: "50000000-0000-4000-8000-000000000041", needOrWant: input.needOrWant ?? null, description: null,
+      } });
+    },
+  });
+  await page.getByRole("button", { name: "Quick actions" }).click();
+  await page.getByRole("button", { name: "Record a transaction" }).click();
+  const form = page.getByRole("dialog", { name: "Record a transaction" });
+  const category = form.getByLabel("Category", { exact: true });
+  const needOrWant = form.getByLabel("Need or Want");
+
+  await category.waitFor();
+  assert.deepEqual(await category.locator("option").allTextContents(), [
+    "Transport", "Food", "Shopping", "Personal Care", "Entertainment", "Insurance", "Health", "Gifts", "Home",
+    "Travel", "Others",
+  ]);
+  assert.equal(await category.inputValue(), "Others");
+  assert.equal(await needOrWant.inputValue(), "Need");
+  for (const [name, expected] of [["Entertainment", "Want"], ["Food", "Need"], ["Gifts", "Want"], ["Home", "Need"], ["Travel", "Want"]]) {
+    await category.selectOption(name);
+    assert.equal(await needOrWant.inputValue(), expected, name);
+  }
+
+  await form.getByLabel("Transaction type").selectOption("income");
+  assert.equal(await needOrWant.count(), 0);
+  await form.getByLabel("Transaction type").selectOption("expense");
+  assert.equal(await needOrWant.inputValue(), "Need");
+
+  await category.selectOption("Travel");
+  await needOrWant.selectOption("Need");
+  await form.getByLabel("Financial account").selectOption(bank.id);
+  await form.getByLabel("Amount (SGD)").fill("12.34");
+  await form.getByRole("button", { name: "Record transaction", exact: true }).click();
+  await form.waitFor({ state: "hidden" });
+  assert.equal(sent[0].category, "Travel");
+  assert.equal(sent[0].needOrWant, "Need");
+
+  await page.getByRole("button", { name: "Quick actions" }).click();
+  await page.getByRole("button", { name: "Record a transaction" }).click();
+  await form.getByLabel("Transaction type").selectOption("income");
+  await form.getByLabel("Financial account").selectOption(bank.id);
+  await form.getByLabel("Amount (SGD)").fill("5.00");
+  await form.getByRole("button", { name: "Record transaction", exact: true }).click();
+  await form.waitFor({ state: "hidden" });
+  assert.equal(sent[1].type, "income");
+  assert.equal("needOrWant" in sent[1], false);
+});
+
 test("applies type, category and date filters and restores keyboard focus when cleared", async (t) => {
   const [bank] = historyAccounts;
   const transaction = {
     id: "50000000-0000-4000-8000-000000000023", accountId: bank.id, type: "expense",
-    category: "Food", amount: "12.34", date: "2026-06-02", description: "Lunch",
+    needOrWant: "Need", category: "Food", amount: "12.34", date: "2026-06-02", description: "Lunch",
   };
   const page = await openWorkspace(t, {
     viewport: { width: 390, height: 844 },
@@ -926,7 +983,7 @@ test("removes cached history and its open confirmation when a refresh loses acce
   const [bank] = historyAccounts;
   const transaction = {
     id: "50000000-0000-4000-8000-000000000026", accountId: bank.id, type: "expense",
-    category: "Food", amount: "12.34", date: "2026-06-02", description: "Lunch",
+    needOrWant: "Need", category: "Food", amount: "12.34", date: "2026-06-02", description: "Lunch",
   };
   for (const [status, message] of [
     [403, "Your session no longer has access."],
@@ -986,7 +1043,7 @@ test("offers another account when the sole known account becomes unavailable", a
   const [bank, brokerage] = historyAccounts;
   const transaction = {
     id: "50000000-0000-4000-8000-000000000033", accountId: bank.id, type: "expense",
-    category: "Food", amount: "12.34", date: "2026-06-02", description: "Original account expense",
+    needOrWant: "Need", category: "Food", amount: "12.34", date: "2026-06-02", description: "Original account expense",
   };
   const page = await openWorkspace(t, {
     path: `/transactions?account=${bank.id}`,
@@ -1018,7 +1075,7 @@ test("requires fresh history for a previously viewed account after workspace acc
   const [bank, brokerage] = historyAccounts;
   const transaction = {
     id: "50000000-0000-4000-8000-000000000032", accountId: brokerage.id, type: "expense",
-    category: "Food", amount: "12.34", date: "2026-06-02", description: "Previously viewed expense",
+    needOrWant: "Need", category: "Food", amount: "12.34", date: "2026-06-02", description: "Previously viewed expense",
   };
 
   for (const status of [401, 403]) {
@@ -1064,7 +1121,7 @@ test("requires fresh history after the workspace Accounts request denies access"
   const [bank] = historyAccounts;
   const transaction = {
     id: "50000000-0000-4000-8000-000000000037", accountId: bank.id, type: "expense",
-    category: "Food", amount: "12.34", date: "2026-06-02", description: null,
+    needOrWant: "Need", category: "Food", amount: "12.34", date: "2026-06-02", description: null,
   };
   let accountsStatus = 200;
   let recovering = false;
@@ -1101,7 +1158,7 @@ test("keeps denied history hidden after a failed retry until a fresh read succee
   const [bank] = historyAccounts;
   const transaction = {
     id: "50000000-0000-4000-8000-000000000034", accountId: bank.id, type: "expense",
-    category: "Food", amount: "12.34", date: "2026-06-02", description: null,
+    needOrWant: "Need", category: "Food", amount: "12.34", date: "2026-06-02", description: null,
   };
   for (const [denial, message] of [
     [401, "Your session no longer has access."],
@@ -1158,7 +1215,7 @@ test("requires fresh history after a correction or deletion is denied", async (t
             if (historyUnavailable) return route.fulfill({ status: 503, json: {} });
             return route.fulfill({ json: {
               transactions: transfer ? [] : [{
-                id, accountId: bank.id, type: "expense", category: "Food", amount,
+                id, accountId: bank.id, needOrWant: "Need", type: "expense", category: "Food", amount,
                 date: "2026-06-02", description: null,
               }],
               transfers: transfer ? [{
@@ -1355,7 +1412,7 @@ test("refreshes the account balance after a transaction is corrected and deleted
   const [bank] = historyAccounts;
   const id = "50000000-0000-4000-8000-000000000028";
   let transaction = {
-    id, accountId: bank.id, type: "income", category: "Other Income",
+    id, accountId: bank.id, needOrWant: null, type: "income", category: "Other Income",
     amount: "12.34", date: "2026-06-02", description: null,
   };
   const page = await openWorkspace(t, {
@@ -1407,7 +1464,7 @@ test("keeps transaction corrections and deletion retryable after validation and 
   const [bank, brokerage] = historyAccounts;
   const id = "50000000-0000-4000-8000-000000000025";
   let transaction = {
-    id, accountId: bank.id, type: "income", category: "Other Income",
+    id, accountId: bank.id, needOrWant: null, type: "income", category: "Other Income",
     amount: "12.34", date: "2026-06-02", description: null,
   };
   let rejectCorrection = true;
@@ -1484,7 +1541,7 @@ test("explains a correction that disappeared during save and allows leaving hist
   const [bank] = historyAccounts;
   const transaction = {
     id: "50000000-0000-4000-8000-000000000029", accountId: bank.id, type: "expense",
-    category: "Food", amount: "12.34", date: "2026-06-02", description: null,
+    needOrWant: "Need", category: "Food", amount: "12.34", date: "2026-06-02", description: null,
   };
   let removed = false;
   const page = await openWorkspace(t, {
@@ -1515,7 +1572,7 @@ test("protects a correction draft when history controls would close it", async (
   const [bank] = historyAccounts;
   const lunch = {
     id: "50000000-0000-4000-8000-000000000030", accountId: bank.id, type: "expense",
-    category: "Food", amount: "12.34", date: "2026-06-02", description: null,
+    needOrWant: "Need", category: "Food", amount: "12.34", date: "2026-06-02", description: null,
   };
   const train = {
     ...lunch, id: "50000000-0000-4000-8000-000000000031", category: "Transport",
@@ -1577,7 +1634,7 @@ test("preserves a correction draft when a background account refresh fails", asy
   const [bank] = historyAccounts;
   const transaction = {
     id: "50000000-0000-4000-8000-000000000035", accountId: bank.id, type: "expense",
-    category: "Food", amount: "12.34", date: "2026-06-02", description: null,
+    needOrWant: "Need", category: "Food", amount: "12.34", date: "2026-06-02", description: null,
   };
   let accountsStatus = 200;
   const page = await openWorkspace(t, {
@@ -1617,7 +1674,7 @@ test("allows selecting a replacement account when the edited account disappears 
   const [bank, brokerage] = historyAccounts;
   const transaction = {
     id: "50000000-0000-4000-8000-000000000036", accountId: bank.id, type: "expense",
-    category: "Food", amount: "12.34", date: "2026-06-02", description: null,
+    needOrWant: "Need", category: "Food", amount: "12.34", date: "2026-06-02", description: null,
   };
   let removeAccount = false;
   const saveResponse = Promise.withResolvers();
@@ -1661,7 +1718,7 @@ test("keeps a correction draft when cancelling an account switch and discards it
   const [bank, brokerage] = historyAccounts;
   const transaction = {
     id: "50000000-0000-4000-8000-000000000027", accountId: bank.id, type: "expense",
-    category: "Food", amount: "12.34", date: "2026-06-02", description: null,
+    needOrWant: "Need", category: "Food", amount: "12.34", date: "2026-06-02", description: null,
   };
   const page = await openWorkspace(t, {
     path: `/transactions?account=${bank.id}`,
@@ -1912,7 +1969,7 @@ test("records a transaction from Accounts and preserves the active destination",
       assert.equal(new URL(route.request().url()).pathname, "/transactions");
       assert.equal(input.accountId, cashAccount.id);
       return route.fulfill({ status: 201, json: {
-        ...input, id: "50000000-0000-4000-8000-000000000013", description: null,
+        ...input, id: "50000000-0000-4000-8000-000000000013", needOrWant: input.needOrWant, description: null,
       } });
     },
   });
