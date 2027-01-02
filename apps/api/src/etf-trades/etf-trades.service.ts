@@ -196,6 +196,8 @@ export function createEtfTradeService(repository: EtfTradeRepository) {
 
           const deleted = await write.remove(tradeId);
           await write.retainDeletion(deleted);
+          // A price kept after the last trade would silently value a later buy.
+          if (!(await write.hasTrades(deleted))) await write.removeMarketPrices(deleted);
           return "deleted";
         },
       );
@@ -209,26 +211,20 @@ export function createEtfTradeService(repository: EtfTradeRepository) {
         return { status: "invalid_request", fieldErrors: { date: futureQuoteMessage } };
       }
       const { currency, ...quote } = input;
-      // A price saved before the first trade would silently value a later buy.
-      const { positions } = await repository.readPortfolioSnapshot(ownerUserId);
-      if (
-        !positions.some(
-          ({ ticker, exchange }) => ticker === input.ticker && exchange === input.exchange,
-        )
-      ) {
+      return repository.withWrite<SaveMarketPriceResult>(ownerUserId, async (write) => {
+        // A price saved before the first trade would silently value a later buy.
+        if (!(await write.hasTrades(quote))) {
+          return {
+            status: "invalid_request",
+            fieldErrors: { ticker: "Record a trade in this ETF before entering its price." },
+          };
+        }
+        const { ticker, exchange, date, price } = await write.saveMarketPrice(quote);
         return {
-          status: "invalid_request",
-          fieldErrors: { ticker: "Record a trade in this ETF before entering its price." },
+          status: "saved",
+          marketPrice: { ticker, exchange, currency, date, price: formatSgd(price) },
         };
-      }
-      const { ticker, exchange, date, price } = await repository.saveMarketPrice({
-        ...quote,
-        ownerUserId,
       });
-      return {
-        status: "saved",
-        marketPrice: { ticker, exchange, currency, date, price: formatSgd(price) },
-      };
     },
     async readHoldings(
       ownerUserId: string,

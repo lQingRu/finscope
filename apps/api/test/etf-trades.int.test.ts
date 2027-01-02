@@ -822,3 +822,54 @@ test(
     assert.equal(closed.statusCode, 200, closed.body);
   },
 );
+
+test(
+  "deleting an ETF's last trade removes its saved prices, so a later buy awaits its first quote",
+  {
+    skip: !databaseUrl,
+  },
+  async ({ onTestFinished }) => {
+    const workspace = await startWorkspace(onTestFinished);
+    const outsider = await startWorkspace(onTestFinished);
+    const accountId = await workspace.openAccount();
+    const other = await workspace.openAccount({ name: "Other broker" });
+    const outsiderAccount = await outsider.openAccount();
+    const only = await workspace.trade(accountId);
+    const elsewhere = await workspace.trade(other);
+    await workspace.trade(other, { ticker: "G3B" });
+    await outsider.trade(outsiderAccount);
+    async function savePrice(from: typeof workspace, fields = {}) {
+      const response = await from.request("POST", "/market-prices", { ...quote, ...fields });
+      assert.equal(response.statusCode, 200, response.body);
+    }
+    async function remove(id: string) {
+      const response = await workspace.request("DELETE", `/etf-trades/${id}`);
+      assert.equal(response.statusCode, 204, response.body);
+    }
+    await savePrice(workspace);
+    await savePrice(workspace, { date: "2026-11-09", price: "40" });
+    await savePrice(workspace, { ticker: "G3B" });
+    await savePrice(outsider);
+
+    // A trade in another brokerage account still uses the price.
+    await remove(only.id);
+    const again = await workspace.trade(accountId);
+    assert.deepEqual((await workspace.holdings(accountId)).holdings[0].marketPrice, {
+      price: "62.00",
+      date: "2026-11-10",
+    });
+
+    await remove(again.id);
+    const latest = (await workspace.holdings(other)).trades[0];
+    assert.equal(latest.ticker, "G3B");
+    await remove(latest.id);
+    await remove(elsewhere.id);
+    await workspace.trade(accountId);
+    await workspace.trade(accountId, { ticker: "G3B" });
+    for (const holding of (await workspace.holdings(accountId)).holdings) {
+      assert.equal(holding.valuation, "awaiting_price");
+      assert.equal(holding.marketPrice, null);
+    }
+    assert.equal((await outsider.holdings(outsiderAccount)).holdings[0].valuation, "priced");
+  },
+);

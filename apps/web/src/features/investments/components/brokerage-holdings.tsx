@@ -190,7 +190,7 @@ function TradeHistoryEntry({
         </h4>
         <p className="my-3 text-sm">
           This removes the {securityName(trade)} trade and reverses its effect on the holding and
-          brokerage cash.
+          brokerage cash. Deleting your last trade in an ETF also removes its saved market prices.
         </p>
         {remove.isError && (
           <p role="alert" className="mb-3 text-sm text-danger">

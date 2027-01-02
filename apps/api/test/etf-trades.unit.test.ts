@@ -41,7 +41,6 @@ function serviceWithWrites(overrides: Partial<EtfTradeWrites>, openingBalance = 
   return createEtfTradeService({
     readHoldingsSnapshot: unexpected,
     readPortfolioSnapshot: unexpected,
-    saveMarketPrice: unexpected,
     withWrite: async (ownerUserId, run) => {
       assert.equal(ownerUserId, owner);
       return run({
@@ -57,6 +56,9 @@ function serviceWithWrites(overrides: Partial<EtfTradeWrites>, openingBalance = 
         save: unexpected,
         remove: unexpected,
         retainDeletion: unexpected,
+        hasTrades: unexpected,
+        saveMarketPrice: unexpected,
+        removeMarketPrices: unexpected,
         ...overrides,
       });
     },
@@ -180,7 +182,6 @@ function serviceWithStorage(overrides: Partial<EtfTradeRepository>) {
   return createEtfTradeService({
     readHoldingsSnapshot: unexpected,
     readPortfolioSnapshot: unexpected,
-    saveMarketPrice: unexpected,
     withWrite: unexpected,
     ...overrides,
   });
@@ -196,11 +197,11 @@ test("a quote dated today in Singapore is saved and tomorrow's is rejected befor
     vi.useRealTimers();
   });
   const stored: unknown[] = [];
-  const service = serviceWithStorage({
-    readPortfolioSnapshot: async () => ({ positions: [position], cash: "0" }),
+  const service = serviceWithWrites({
+    hasTrades: async () => true,
     saveMarketPrice: async (values) => {
       stored.push(values);
-      return values;
+      return { ...values, ownerUserId: owner, exchange: quote.exchange };
     },
   });
 
@@ -213,9 +214,7 @@ test("a quote dated today in Singapore is saved and tomorrow's is rejected befor
     status: "saved",
     marketPrice: { ...quote, price: "62.00" },
   });
-  assert.deepEqual(stored, [
-    { ownerUserId: owner, ticker: "ES3", exchange: "SGX", date: quote.date, price: "62" },
-  ]);
+  assert.deepEqual(stored, [{ ticker: "ES3", exchange: "SGX", date: quote.date, price: "62" }]);
 });
 
 test("a price below cost shows an unrealised loss and fractional amounts keep every decimal place", async () => {
