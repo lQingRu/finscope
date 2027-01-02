@@ -41,7 +41,6 @@ export function Workspace({
   const accountsMatch = useMatch({ from: "/workspace/accounts", shouldThrow: false });
   const transactionsMatch = useMatch({ from: "/workspace/transactions", shouldThrow: false });
   const investmentsMatch = useMatch({ from: "/workspace/investments", shouldThrow: false });
-  const isAccountScoped = Boolean(transactionsMatch || investmentsMatch);
   const navigate = useNavigate();
   const isAccounts = Boolean(accountsMatch);
   const view = isAccounts
@@ -53,7 +52,11 @@ export function Workspace({
         : "Overview";
   const accountFormOpen = accountsMatch?.search.open === true;
   const [accountNotice, setAccountNotice] = useState("");
-  const [activityNotice, setActivityNotice] = useState<{ message: string; holdings?: string }>();
+  const [activityNotice, setActivityNotice] = useState<{
+    id: number;
+    message: string;
+    holdings?: string;
+  }>();
   const previousView = useRef(view);
   const linkedAccountRow = useLocation({ select: ({ hash }) => hash });
 
@@ -61,6 +64,7 @@ export function Workspace({
     if (previousView.current === view) return;
     previousView.current = view;
     setAccountNotice("");
+    setActivityNotice(undefined);
     if (accountFormOpen) return;
     // A link to one account lands on that account. Other navigation lands on the page title.
     (
@@ -134,7 +138,7 @@ export function Workspace({
 
   const accountData = accounts.data;
   const accountRefreshFailed = Boolean(
-    isAccountScoped && accountData && accounts.isRefetchError && !isAccessError(accounts.error),
+    !isOverview && accountData && accounts.isRefetchError && !isAccessError(accounts.error),
   );
   const accessError = [accounts.error, reporting.error].find(isAccessError);
   // Overview reports failed requests inside its sections. Losing access blocks every page.
@@ -193,7 +197,9 @@ export function Workspace({
       token={token}
       queryKey={queryKey}
       onOpenAccount={openAccountForm}
-      onRecorded={(message, holdings) => setActivityNotice({ message, holdings })}
+      onRecorded={(message, holdings) =>
+        setActivityNotice((previous) => ({ id: (previous?.id ?? 0) + 1, message, holdings }))
+      }
     />
   );
 
@@ -225,7 +231,8 @@ export function Workspace({
         </div>
       )}
       {activityNotice && (
-        <div className="mb-4 flex flex-wrap items-center gap-3">
+        // A new element for each save lets screen readers announce a repeated message.
+        <div key={activityNotice.id} className="mb-4 flex flex-wrap items-center gap-3">
           <StateMessage kind="success">{activityNotice.message}</StateMessage>
           {activityNotice.holdings && (
             <Link
