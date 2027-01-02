@@ -2102,6 +2102,10 @@ test("values a holding from a dated market price and keeps the portfolio partial
       replies.push({ status: 503, json: { status: "unavailable" } });
       await save.click();
       await priced.getByRole("alert").filter({ hasText: "couldn’t confirm the price was saved" }).waitFor();
+      const noTrades = "Record a trade in this ETF before entering its price.";
+      replies.push({ status: 400, json: { status: "invalid_request", fieldErrors: { ticker: noTrades } } });
+      await save.click();
+      await priced.getByRole("alert").filter({ hasText: noTrades }).waitFor();
       await save.click();
       await priced.getByRole("status").filter({ hasText: "Saved SGD 62.00 for 10 Jun 2026." }).waitFor();
       await priced.getByRole("button", { name: "Update price for ES3 · SGX" }).and(page.locator(":focus")).waitFor();

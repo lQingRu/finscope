@@ -197,6 +197,7 @@ test("a quote dated today in Singapore is saved and tomorrow's is rejected befor
   });
   const stored: unknown[] = [];
   const service = serviceWithStorage({
+    readPortfolioSnapshot: async () => ({ positions: [position], cash: "0" }),
     saveMarketPrice: async (values) => {
       stored.push(values);
       return values;

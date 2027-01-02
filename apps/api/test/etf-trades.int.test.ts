@@ -787,6 +787,7 @@ test(
       assert.equal(response.statusCode, 400, `${field} ${value}: ${response.body}`);
       assert.deepEqual(Object.keys(response.json().fieldErrors), [field]);
     }
+    await outsider.trade(await outsider.openAccount());
     const foreign = await outsider.request("POST", "/market-prices", {
       ...quote,
       date: "2026-11-11",
@@ -794,5 +795,30 @@ test(
     });
     assert.equal(foreign.statusCode, 200, foreign.body);
     assert.deepEqual(await workspace.holdings(accountId), before);
+  },
+);
+
+test(
+  "a market price is refused for an ETF without trades, so a later buy awaits its first quote",
+  {
+    skip: !databaseUrl,
+  },
+  async ({ onTestFinished }) => {
+    const workspace = await startWorkspace(onTestFinished);
+    const accountId = await workspace.openAccount();
+    await workspace.trade(accountId);
+
+    for (const fields of [{ ticker: "G3B" }, { exchange: "" }]) {
+      const refused = await workspace.request("POST", "/market-prices", { ...quote, ...fields });
+      assert.equal(refused.statusCode, 400, refused.body);
+      assert.deepEqual(Object.keys(refused.json().fieldErrors), ["ticker"]);
+    }
+    await workspace.trade(accountId, { ticker: "G3B" });
+    const { holdings } = await workspace.holdings(accountId);
+    assert.equal(holdings[1].valuation, "awaiting_price");
+
+    await workspace.trade(accountId, { type: "sell" });
+    const closed = await workspace.request("POST", "/market-prices", quote);
+    assert.equal(closed.statusCode, 200, closed.body);
   },
 );

@@ -70,6 +70,8 @@ export function MarketPriceForm({
     },
   });
   const hasFieldError = Boolean(errors.date || errors.price);
+  const tickerError =
+    save.error instanceof MarketPriceApiError ? save.error.fieldErrors?.ticker : undefined;
 
   return (
     <section aria-labelledby={headingId} className="mt-4 border-t border-line pt-4">
@@ -119,7 +121,8 @@ export function MarketPriceForm({
           </div>
           {save.isError && !hasFieldError && (
             <p role="alert" className="text-sm text-danger">
-              FinScope couldn’t confirm the price was saved. Check the holding before trying again.
+              {tickerError ??
+                "FinScope couldn’t confirm the price was saved. Check the holding before trying again."}
             </p>
           )}
           <div className="grid gap-2 sm:flex sm:flex-wrap sm:justify-end">
