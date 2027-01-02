@@ -214,6 +214,25 @@ try {
     }
     assert.deepEqual(await ledger(), before);
   });
+  await step("R2 a price for an ETF whose only trade was deleted is refused with the reason, and a later buy awaits its first quote", async () => {
+    const other = await open("Second brokerage");
+    const details = { ticker: "A35", quantity: "10", executionPrice: "1.1", fee: "0" };
+    const { id } = await trade(other.id, details);
+    const a35 = page.getByRole("article").filter({ hasText: "A35 · SGX" });
+    await page.goto(new URL(`/investments?account=${other.id}`, address).href);
+    await a35.getByText("Awaiting price").waitFor();
+    await call("DELETE", `/etf-trades/${id}`);
+    await enter(a35, "Enter price", "2026-11-10", "1.2");
+    await a35.getByRole("alert").filter({ hasText: "Record a trade in this ETF before entering its price." }).waitFor();
+    await a35.getByLabel("Quote date").evaluate((node) => node.scrollIntoView({ block: "center" }));
+    await fits("refused price at 375px");
+    await shot("r2-no-trades-mobile");
+    // Chrome logs the expected 400 as a console error.
+    assert.match(problems.pop(), /status of 400/);
+    await trade(other.id, details);
+    await page.reload();
+    await a35.getByText("Awaiting price").waitFor();
+  });
   assert.deepEqual(problems, []);
   console.log(`${passed.length} steps passed; no page errors, 5xx or console errors`);
 } catch (error) {
