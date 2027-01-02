@@ -2036,6 +2036,250 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 375, height: 667
   });
 }
 
+const firstQuickActionField = {
+  "Record a transaction": "Financial account",
+  "Transfer cash": "Source financial account",
+  "Record an ETF trade": "Brokerage account",
+};
+const secondBank = { ...cashAccount, id: "50000000-0000-4000-8000-000000000015", name: "Savings" };
+const destinations = [
+  ["Overview", "/"], ["Accounts", "/accounts"],
+  ["Transactions", `/transactions?account=${cashAccount.id}`], ["Investments", `/investments?account=${brokerageAccount.id}`],
+];
+
+async function openQuickAction(page, name) {
+  await page.getByRole("button", { name: "Quick actions" }).press("Enter");
+  await page.getByRole("button", { name, exact: true }).and(page.locator(".header-popover-action")).press("Enter");
+  const dialog = page.locator(".quick-action-dialog");
+  if (firstQuickActionField[name]) await isFocused(dialog.getByLabel(firstQuickActionField[name], { exact: true }));
+  return dialog;
+}
+
+function isFocused(locator) {
+  return locator.and(locator.page().locator(":focus")).waitFor();
+}
+
+for (const [title, path] of destinations) {
+  test(`opens, protects and dismisses every Quick action form from ${title} at desktop and narrow widths`, async (t) => {
+    const page = await openWorkspace(t, {
+      viewport: { width: 1440, height: 900 }, path,
+      accounts: [{ ...cashAccount, name: `Everyday ${"X".repeat(80)}` }, { ...brokerageAccount, balance: "999999999999.99" }],
+    });
+    await page.getByRole("heading", { name: title, exact: true, level: 1 }).waitFor();
+    const trigger = page.getByRole("button", { name: "Quick actions" });
+    const main = page.getByRole("main");
+    const confirm = page.getByRole("dialog", { name: "Discard unsaved changes?" });
+    for (const width of [1440, 820, 390, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      await trigger.waitFor();
+      const url = page.url();
+      const before = await main.boundingBox();
+      for (const [action, edited] of [
+        ["Record a transaction", "Amount (SGD)"], ["Transfer cash", "Amount (SGD)"], ["Record an ETF trade", "Quantity"],
+      ]) {
+        const dialog = await openQuickAction(page, action);
+        assert.equal(await page.getByRole("dialog").count(), 1);
+        const box = await dialog.boundingBox();
+        if (width < 640) assert.deepEqual(box, { x: 0, y: 0, width, height: 900 });
+        else assert.ok(box.width < width && box.height <= 900);
+        assert.equal((await main.boundingBox()).width, before.width);
+        assert.equal(await fitsViewport(page), true);
+        assert.equal(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth), true);
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        await isFocused(trigger);
+
+        await openQuickAction(page, action);
+        const field = dialog.getByLabel(edited);
+        await field.fill("999999999999.99");
+        await page.keyboard.press("Escape");
+        await isFocused(confirm.getByRole("button", { name: "Keep editing" }));
+        await page.keyboard.press("Enter");
+        await isFocused(field);
+        await page.keyboard.press("Escape");
+        await isFocused(confirm.getByRole("button", { name: "Keep editing" }));
+        await page.keyboard.press("Escape");
+        await isFocused(field);
+        await page.keyboard.press("Escape");
+        await isFocused(confirm.getByRole("button", { name: "Keep editing" }));
+        await page.keyboard.press("Escape");
+        await isFocused(field);
+        assert.equal(await field.inputValue(), "999999999999.99");
+        await dialog.getByRole("button", { name: "Close form" }).press("Enter");
+        await confirm.getByRole("button", { name: "Discard changes" }).press("Enter");
+        await dialog.waitFor({ state: "hidden" });
+        await isFocused(trigger);
+        await openQuickAction(page, action);
+        assert.equal(await field.inputValue(), "");
+        await dialog.getByRole("button", { name: "Close form" }).press("Enter");
+        await isFocused(trigger);
+        assert.equal(page.url(), url);
+      }
+    }
+    await openQuickAction(page, "Open a financial account");
+    await page.waitForURL("**/accounts?open=true");
+    await isFocused(page.getByRole("textbox", { name: "Account name" }));
+  });
+}
+
+test("offers only the Quick actions the owner's accounts can complete", async (t) => {
+  const [transaction, transfer, trade] = Object.keys(firstQuickActionField);
+  const open = "Open a financial account";
+  for (const [accounts, expected] of [
+    [[], [open]],
+    [[cashAccount], [transaction, open]],
+    [[cashAccount, secondBank], [transaction, transfer, open]],
+    [[brokerageAccount], [transaction, trade, open]],
+    [[cashAccount, brokerageAccount], [transaction, transfer, trade, open]],
+  ]) {
+    const page = await openWorkspace(t, { accounts, path: "/transactions" });
+    await page.getByRole("button", { name: "Quick actions" }).press("Enter");
+    assert.deepEqual(await page.locator(".header-popover-action:visible").allTextContents(), expected);
+  }
+});
+
+test("moves focus to the destination or back to the trigger when navigation closes a Quick action form", async (t) => {
+  const page = await openWorkspace(t, {
+    path: `/transactions?account=${cashAccount.id}`, accounts: [cashAccount, brokerageAccount],
+  });
+  const trigger = page.getByRole("button", { name: "Quick actions" });
+  const selector = page.getByLabel("Financial account", { exact: true }).and(page.locator("main select"));
+  const confirm = page.getByRole("dialog", { name: "Discard unsaved changes?" });
+  const selectBrokerage = async () => {
+    await selector.selectOption(brokerageAccount.id);
+    await page.waitForURL(`**/transactions?account=${brokerageAccount.id}`);
+  };
+
+  for (const edit of [false, true]) {
+    await selectBrokerage();
+    const dialog = await openQuickAction(page, "Record a transaction");
+    if (edit) await dialog.getByLabel("Amount (SGD)").fill("3.00");
+    await page.evaluate(() => history.back());
+    if (edit) await confirm.getByRole("button", { name: "Discard changes" }).press("Enter");
+    await page.waitForURL(`**/transactions?account=${cashAccount.id}`);
+    await dialog.waitFor({ state: "hidden" });
+    await isFocused(trigger);
+  }
+
+  for (const edit of [false, true]) {
+    await page.getByRole("link", { name: "Investments", exact: true }).click();
+    await isFocused(page.getByRole("heading", { name: "Investments", level: 1 }));
+    const dialog = await openQuickAction(page, "Record an ETF trade");
+    if (edit) await dialog.getByLabel("Quantity").fill("3");
+    await page.evaluate(() => history.back());
+    if (edit) await confirm.getByRole("button", { name: "Discard changes" }).press("Enter");
+    await page.waitForURL("**/transactions?account=*");
+    await dialog.waitFor({ state: "hidden" });
+    await isFocused(page.getByRole("heading", { name: "Transactions", exact: true, level: 1 }));
+  }
+});
+
+test("keeps a Quick action draft when a background account refresh fails on Accounts", async (t) => {
+  let accountsStatus = 200;
+  const page = await openWorkspace(t, {
+    path: "/accounts", accounts: [cashAccount], accountsStatus: () => accountsStatus,
+  });
+  const dialog = await openQuickAction(page, "Record a transaction");
+  const amount = dialog.getByLabel("Amount (SGD)");
+  await amount.fill("3.00");
+  accountsStatus = 503;
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await page.getByText("FinScope couldn’t refresh your financial accounts.").waitFor();
+  assert.equal(await amount.inputValue(), "3.00");
+});
+
+for (const [action, submitName, path, fill] of [
+  ["Record a transaction", "Record transaction", "/investments", async (dialog) => {
+    await dialog.getByLabel("Financial account").selectOption(cashAccount.id);
+    await dialog.getByLabel("Amount (SGD)").fill("3.00");
+  }],
+  ["Transfer cash", "Record transfer", "/transactions", async (dialog) => {
+    await dialog.getByLabel("Source financial account").selectOption(cashAccount.id);
+    await dialog.getByLabel("Destination financial account").selectOption(brokerageAccount.id);
+    await dialog.getByLabel("Amount (SGD)").fill("3.00");
+  }],
+  ["Record an ETF trade", "Record trade", "/transactions", async (dialog) => {
+    await dialog.getByLabel("ETF ticker").fill("EXAMPLE");
+    await dialog.getByLabel("Quantity").fill("3");
+    await dialog.getByLabel("Execution price per unit (SGD)").fill("10");
+  }],
+]) {
+  test(`keeps entries and keyboard focus in the form when the API rejects: ${action}`, async (t) => {
+    const replies = [
+      { status: 503, json: { status: "unavailable" } },
+      { status: 400, json: { status: "invalid_request", fieldErrors: { date: "Choose a later date." } } },
+    ];
+    const page = await openWorkspace(t, {
+      path, accounts: [cashAccount, brokerageAccount],
+      write: (route) => route.fulfill(replies.shift()),
+    });
+    const dialog = await openQuickAction(page, action);
+    const submit = dialog.getByRole("button", { name: submitName, exact: true });
+    await submit.press("Enter");
+    await isFocused(dialog.locator("[aria-invalid=true]").first());
+    await fill(dialog);
+    const entries = () => dialog.locator("input, select, textarea").evaluateAll((fields) => fields.map(({ value }) => value));
+    const entered = await entries();
+    await submit.press("Enter");
+    await dialog.getByRole("alert").filter({ hasText: "couldn’t confirm the save" }).waitFor();
+    assert.deepEqual(await entries(), entered);
+    await isFocused(submit);
+    await submit.press("Enter");
+    const date = dialog.locator("input[type=date]");
+    await isFocused(date);
+    assert.equal(await date.evaluate((field) => document.getElementById(field.getAttribute("aria-describedby")).textContent), "Choose a later date.");
+    assert.deepEqual(await entries(), entered);
+  });
+}
+
+test("announces each Quick action save anew and refreshes the page it was recorded from", async (t) => {
+  const saved = [];
+  const page = await openWorkspace(t, {
+    path: `/transactions?account=${cashAccount.id}`, accounts: [cashAccount, brokerageAccount],
+    write: (route, records) => {
+      const input = route.request().postDataJSON();
+      const id = `50000000-0000-4000-8000-0000000000${40 + saved.length}`;
+      records[0] = { ...records[0], balance: "997.00" };
+      if (route.request().url().endsWith("/etf-trades")) return route.fulfill({ status: 201, json: {
+        ...input, id, fee: "0.00", grossAmount: "20.00", cashMovement: "-20.00", realisedPnl: null, canChangeFinancialDetails: true,
+      } });
+      saved.push({ ...input, id, description: null });
+      return route.fulfill({ status: 201, json: saved.at(-1) });
+    },
+    readHistory: (route) => route.fulfill({ json: { transactions: saved, transfers: [] } }),
+  });
+  const notice = page.getByRole("status").filter({ hasText: "Transaction recorded." });
+  const rows = page.getByRole("button", { name: /^Edit Food transaction/ });
+  let previous;
+  for (const count of [1, 2]) {
+    const dialog = await openQuickAction(page, "Record a transaction");
+    await dialog.getByLabel("Financial account").selectOption(cashAccount.id);
+    await dialog.getByLabel("Category").selectOption("Food");
+    await dialog.getByLabel("Amount (SGD)").fill("3.00");
+    await dialog.getByRole("button", { name: "Record transaction", exact: true }).press("Enter");
+    await dialog.waitFor({ state: "hidden" });
+    await notice.waitFor();
+    await rows.nth(count - 1).waitFor();
+    // Screen readers announce inserted status text, so a repeated message needs a new element.
+    if (previous) assert.equal(await previous.evaluate((element) => element.isConnected), false);
+    previous = await notice.elementHandle();
+    await isFocused(page.getByRole("button", { name: "Quick actions" }));
+  }
+  assert.equal(new URL(page.url()).pathname, "/transactions");
+
+  const dialog = await openQuickAction(page, "Record an ETF trade");
+  await dialog.getByLabel("ETF ticker").fill("EXAMPLE");
+  await dialog.getByLabel("Quantity").fill("2");
+  await dialog.getByLabel("Execution price per unit (SGD)").fill("10.00");
+  await dialog.getByRole("button", { name: "Record trade", exact: true }).press("Enter");
+  await page.getByRole("status").filter({ hasText: "EXAMPLE buy recorded." }).waitFor();
+  assert.equal(new URL(page.url()).pathname, "/transactions");
+  await page.getByRole("link", { name: "View brokerage holdings" }).press("Enter");
+  await page.waitForURL(`**/investments?account=${brokerageAccount.id}`);
+  await isFocused(page.getByRole("heading", { name: "Investments", level: 1 }));
+  assert.equal(await page.getByText("EXAMPLE buy recorded.").count(), 0);
+});
+
 test("edits and deletes eligible accounts on the Accounts destination", async (t) => {
   const linked = { ...brokerageAccount, earliestActivityDate: "2026-06-01" };
   const page = await openWorkspace(t, {

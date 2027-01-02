@@ -2,7 +2,7 @@ import { etfTradeInput, tradeBeforeOpeningMessage } from "@finscope/contracts/et
 import type { EtfTrade } from "@finscope/contracts/etf-trades";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useRef } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 import { isAccessError } from "../../../shared/lib/api-error";
@@ -124,7 +124,8 @@ export function EtfTradeForm({
       }
     },
   });
-  useEffect(() => {
+  // Report edits before the next key press, so an immediate dismissal still asks to discard them.
+  useLayoutEffect(() => {
     onStatusChange?.(isDirty, save.isPending);
   }, [isDirty, onStatusChange, save.isPending]);
 
