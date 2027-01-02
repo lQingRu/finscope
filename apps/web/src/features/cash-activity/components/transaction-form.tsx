@@ -1,5 +1,7 @@
 import {
+  defaultNeedOrWant,
   defaultTransactionCategory,
+  needOrWantOptions,
   transactionBeforeOpeningMessage,
   transactionCategories,
   transactionInput,
@@ -18,12 +20,29 @@ import { activityHistoryQueryKey } from "../api/history-cache";
 import { discardCachedReads } from "../../../shared/lib/discard-cached-reads";
 import { useSingaporeToday } from "../../../shared/hooks/use-singapore-today";
 
-const transactionFields = ["accountId", "type", "amount", "date", "category", "description"] as const;
+const transactionFields = [
+  "accountId",
+  "type",
+  "amount",
+  "date",
+  "category",
+  "needOrWant",
+  "description",
+] as const;
+// Income categories have no entry, so income carries no Need or Want.
+const prefilledNeedOrWant: Partial<
+  Record<TransactionInput["category"], TransactionInput["needOrWant"]>
+> = defaultNeedOrWant;
 
 function blankTransaction(accountId: string, date: string): TransactionInput {
   return {
-    accountId, type: "expense", category: defaultTransactionCategory.expense,
-    amount: "", date, description: "",
+    accountId,
+    type: "expense",
+    category: defaultTransactionCategory.expense,
+    needOrWant: prefilledNeedOrWant[defaultTransactionCategory.expense],
+    amount: "",
+    date,
+    description: "",
   };
 }
 
@@ -35,10 +54,25 @@ type TransactionFormProps = {
   onAccessDenied?: () => void;
 } & (
   | { transaction?: undefined; onCancel: () => void; onCorrected?: never; onRecorded: () => void }
-  | { transaction: Transaction; onCancel: () => void; onCorrected: (saved: Transaction) => void; onRecorded?: never }
+  | {
+      transaction: Transaction;
+      onCancel: () => void;
+      onCorrected: (saved: Transaction) => void;
+      onRecorded?: never;
+    }
 );
 
-export function TransactionForm({ accounts, token, queryKey, transaction, onCancel, onCorrected, onRecorded, onStatusChange, onAccessDenied }: TransactionFormProps) {
+export function TransactionForm({
+  accounts,
+  token,
+  queryKey,
+  transaction,
+  onCancel,
+  onCorrected,
+  onRecorded,
+  onStatusChange,
+  onAccessDenied,
+}: TransactionFormProps) {
   const client = useQueryClient();
   const id = useId();
   const { today } = useSingaporeToday();
@@ -47,22 +81,45 @@ export function TransactionForm({ accounts, token, queryKey, transaction, onCanc
   const dateInput = useRef<HTMLInputElement>(null);
   const initialAccount = accounts.length === 1 ? accounts[0].id : "";
   const {
-    control, register, handleSubmit, resetField, setError, setFocus, setValue, watch, formState: { errors, isDirty },
+    control,
+    register,
+    handleSubmit,
+    resetField,
+    setError,
+    setFocus,
+    setValue,
+    watch,
+    formState: { errors, isDirty },
   } = useForm<TransactionInput>({
     defaultValues: transaction
       ? {
-        accountId: transaction.accountId, type: transaction.type, amount: transaction.amount, date: transaction.date,
-        category: transaction.category, description: transaction.description ?? "",
-      }
+          accountId: transaction.accountId,
+          type: transaction.type,
+          amount: transaction.amount,
+          date: transaction.date,
+          category: transaction.category,
+          needOrWant: transaction.needOrWant ?? undefined,
+          description: transaction.description ?? "",
+        }
       : blankTransaction(initialAccount, automaticDate.current),
-    resolver: zodResolver(transactionInput.superRefine(({ accountId, date }, context) => {
-      const account = accounts.find(({ id }) => id === accountId);
-      if (!account) {
-        context.addIssue({ code: "custom", path: ["accountId"], message: "Select an available financial account." });
-      } else if (date < account.openingDate) {
-        context.addIssue({ code: "custom", path: ["date"], message: transactionBeforeOpeningMessage(account.openingDate) });
-      }
-    })),
+    resolver: zodResolver(
+      transactionInput.superRefine(({ accountId, date }, context) => {
+        const account = accounts.find(({ id }) => id === accountId);
+        if (!account) {
+          context.addIssue({
+            code: "custom",
+            path: ["accountId"],
+            message: "Select an available financial account.",
+          });
+        } else if (date < account.openingDate) {
+          context.addIssue({
+            code: "custom",
+            path: ["date"],
+            message: transactionBeforeOpeningMessage(account.openingDate),
+          });
+        }
+      }),
+    ),
   });
   function markDateChanged() {
     dateChanged.current = true;
@@ -76,7 +133,8 @@ export function TransactionForm({ accounts, token, queryKey, transaction, onCanc
   }, [setFocus]);
 
   useEffect(() => {
-    if (editing || dateChanged.current || dateInput.current?.value !== automaticDate.current) return;
+    if (editing || dateChanged.current || dateInput.current?.value !== automaticDate.current)
+      return;
     automaticDate.current = today;
     resetField("date", { defaultValue: today });
   }, [editing, resetField, today]);
@@ -102,7 +160,10 @@ export function TransactionForm({ accounts, token, queryKey, transaction, onCanc
         onAccessDenied?.();
         discardCachedReads(client, activityHistoryQueryKey(queryKey));
       }
-      if (accessDenied || (error instanceof TransactionApiError && [400, 404].includes(error.status))) {
+      if (
+        accessDenied ||
+        (error instanceof TransactionApiError && [400, 404].includes(error.status))
+      ) {
         await client.invalidateQueries({ queryKey });
       }
     },
@@ -111,71 +172,153 @@ export function TransactionForm({ accounts, token, queryKey, transaction, onCanc
     onStatusChange?.(isDirty, save.isPending);
   }, [isDirty, onStatusChange, save.isPending]);
 
-  const fieldErrors = save.error instanceof TransactionApiError ? save.error.fieldErrors : undefined;
+  const fieldErrors =
+    save.error instanceof TransactionApiError ? save.error.fieldErrors : undefined;
   const errorHasField = transactionFields.some((name) => fieldErrors?.[name]);
   const headingId = editing ? id : "record-transaction-heading";
   const submitLabel = editing
-    ? (save.isPending ? "Saving changes…" : "Save transaction")
-    : (save.isPending ? "Recording transaction…" : "Record transaction");
+    ? save.isPending
+      ? "Saving changes…"
+      : "Save transaction"
+    : save.isPending
+      ? "Recording transaction…"
+      : "Record transaction";
 
   return (
-    <section id={editing ? undefined : "record-transaction-form"} aria-labelledby={headingId} className={editing
-      ? "mt-4 border-t border-line pt-4"
-      : "ui-card p-5 sm:p-6"}
+    <section
+      id={editing ? undefined : "record-transaction-form"}
+      aria-labelledby={headingId}
+      className={editing ? "mt-4 border-t border-line pt-4" : "ui-card p-5 sm:p-6"}
     >
-      {editing
-        ? <h4 id={headingId} className="font-semibold">Edit transaction</h4>
-        : <h2 id={headingId} tabIndex={-1} className="text-lg font-semibold">Record a transaction</h2>}
+      {editing ? (
+        <h4 id={headingId} className="font-semibold">
+          Edit transaction
+        </h4>
+      ) : (
+        <h2 id={headingId} tabIndex={-1} className="text-lg font-semibold">
+          Record a transaction
+        </h2>
+      )}
       <form className="mt-4" noValidate onSubmit={handleSubmit((input) => save.mutate(input))}>
         <fieldset disabled={save.isPending} className="grid min-w-0 gap-4">
           <FormField label="Financial account" error={errors.accountId?.message}>
             {(attributes) => (
               <select {...attributes} required {...register("accountId")}>
                 <option value="">Select an account</option>
-                {accounts.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+                {accounts.map(({ id, label }) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
               </select>
             )}
           </FormField>
           <FormField label="Transaction type" error={errors.type?.message}>
             {(attributes) => (
-              <select {...attributes} required {...register("type", {
-                onChange: (event) => {
-                  const selected = event.target.value as TransactionInput["type"];
-                  setValue("category", defaultTransactionCategory[selected], { shouldDirty: true, shouldValidate: true });
-                },
-              })}>
+              <select
+                {...attributes}
+                required
+                {...register("type", {
+                  onChange: (event) => {
+                    const selected = event.target.value as TransactionInput["type"];
+                    setValue("category", defaultTransactionCategory[selected], {
+                      shouldDirty: true,
+                      shouldValidate: true,
+                    });
+                    setValue(
+                      "needOrWant",
+                      prefilledNeedOrWant[defaultTransactionCategory[selected]],
+                      { shouldDirty: true },
+                    );
+                  },
+                })}
+              >
                 <option value="expense">Expense</option>
                 <option value="income">Income</option>
               </select>
             )}
           </FormField>
           <FormField label="Amount (SGD)" error={errors.amount?.message}>
-            {(attributes) => <input {...attributes} required inputMode="decimal" autoComplete="off" placeholder="0.00" {...register("amount")} />}
+            {(attributes) => (
+              <input
+                {...attributes}
+                required
+                inputMode="decimal"
+                autoComplete="off"
+                placeholder="0.00"
+                {...register("amount")}
+              />
+            )}
           </FormField>
           <FormField label="Transaction date" error={errors.date?.message}>
             {(attributes) => (
-              <input {...attributes} {...dateField} required type="date"
-                min={selectedAccount?.openingDate ?? "0001-01-01"} max="9999-12-31"
-                onInput={markDateChanged} ref={(element) => {
+              <input
+                {...attributes}
+                {...dateField}
+                required
+                type="date"
+                min={selectedAccount?.openingDate ?? "0001-01-01"}
+                max="9999-12-31"
+                onInput={markDateChanged}
+                ref={(element) => {
                   dateInput.current = element;
                   registerDate(element);
-                }} />
+                }}
+              />
             )}
           </FormField>
           <FormField label="Category" error={errors.category?.message}>
             {(attributes) => (
-              <Controller name="category" control={control} render={({ field }) => (
-                <select {...attributes} {...field} required>
-                  {transactionCategories[type].map((category) => <option key={category} value={category}>{category}</option>)}
-                </select>
-              )} />
+              <Controller
+                name="category"
+                control={control}
+                render={({ field }) => (
+                  <select
+                    {...attributes}
+                    {...field}
+                    required
+                    onChange={(event) => {
+                      field.onChange(event);
+                      const selected = event.target.value as TransactionInput["category"];
+                      setValue("needOrWant", prefilledNeedOrWant[selected], { shouldDirty: true });
+                    }}
+                  >
+                    {transactionCategories[type].map((category) => (
+                      <option key={category} value={category}>
+                        {category}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              />
             )}
           </FormField>
+          {type === "expense" && (
+            <FormField label="Need or Want" error={errors.needOrWant?.message}>
+              {(attributes) => (
+                <Controller
+                  name="needOrWant"
+                  control={control}
+                  render={({ field }) => (
+                    <select {...attributes} {...field} required>
+                      {needOrWantOptions.map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                />
+              )}
+            </FormField>
+          )}
           <FormField label="Description (optional)" error={errors.description?.message}>
             {(attributes) => <textarea {...attributes} rows={2} {...register("description")} />}
           </FormField>
           <div className="grid gap-2 sm:flex sm:justify-end">
-            <Button variant="outline" onClick={onCancel}>Cancel</Button>
+            <Button variant="outline" onClick={onCancel}>
+              Cancel
+            </Button>
             <Button type="submit">{submitLabel}</Button>
           </div>
         </fieldset>
