@@ -233,6 +233,41 @@ try {
     await page.reload();
     await a35.getByText("Awaiting price").waitFor();
   });
+  await step("R3 deleting an ETF's last trade in the dialog removes its price, so buying it again awaits a new one", async () => {
+    const first = await open("Third brokerage");
+    const second = await open("Fourth brokerage");
+    const details = { ticker: "CLR", quantity: "10", executionPrice: "1", fee: "0" };
+    await trade(first.id, details);
+    await trade(second.id, details);
+    const clr = page.getByRole("article").filter({ hasText: "CLR · SGX" });
+    const visit = (account) => page.goto(new URL(`/investments?account=${account.id}`, address).href);
+    const removeTrade = async (name) => {
+      await clr.getByText("Trades and cash movements").click();
+      await clr.getByRole("button", { name: "Delete trade" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByText("Deleting your last trade in an ETF also removes its saved market prices.").waitFor();
+      await fits("delete dialog at 375px");
+      if (name) await shot(name);
+      await dialog.getByRole("button", { name: "Delete trade" }).click();
+      await clr.waitFor({ state: "detached" });
+    };
+    await visit(first);
+    await enter(clr, "Enter price", "2026-11-10", "1.5");
+    await metric(clr, "Market value", "SGD 15.00");
+    await removeTrade("r3-delete-dialog-mobile");
+    // The other account still holds the ETF, so its price stays.
+    await visit(second);
+    await metric(clr, "Market value", "SGD 15.00");
+    await removeTrade();
+    await trade(first.id, details);
+    await visit(first);
+    await clr.getByText("Awaiting price").waitFor();
+    await clr.evaluate((node) => node.scrollIntoView());
+    await shot("r3-bought-again-mobile");
+    await page.goto(address);
+    // A35 from the previous step and CLR both await a price.
+    await holdingsStatus.getByText("2 holdings awaiting prices", { exact: true }).waitFor();
+  });
   assert.deepEqual(problems, []);
   console.log(`${passed.length} steps passed; no page errors, 5xx or console errors`);
 } catch (error) {

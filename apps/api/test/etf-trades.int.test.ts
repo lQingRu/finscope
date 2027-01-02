@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { test } from "vitest";
@@ -86,7 +87,7 @@ async function startWorkspace(onFinish: (cleanup: () => Promise<void>) => void) 
     assert.equal(response.statusCode, 200, response.body);
     return response.json();
   }
-  return { app, request, openAccount, trade, holdings, overview };
+  return { app, pool, ownerUserId, request, openAccount, trade, holdings, overview };
 }
 
 test(
@@ -871,5 +872,61 @@ test(
       assert.equal(holding.marketPrice, null);
     }
     assert.equal((await outsider.holdings(outsiderAccount)).holdings[0].valuation, "priced");
+  },
+);
+
+test(
+  "a price saved while the ETF's last trade is being deleted is refused",
+  {
+    skip: !databaseUrl,
+  },
+  async ({ onTestFinished }) => {
+    const workspace = await startWorkspace(onTestFinished);
+    const accountId = await workspace.openAccount();
+    const { id } = await workspace.trade(accountId);
+    const earlierWrite = await workspace.pool.connect();
+
+    try {
+      await earlierWrite.query("BEGIN");
+      const {
+        rows: [{ pid }],
+      } = await earlierWrite.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      await earlierWrite.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 20261122))",
+        [workspace.ownerUserId],
+      );
+      async function waitForQueue(length: number, finished: () => boolean) {
+        const deadline = Date.now() + 2000;
+        while (!finished() && Date.now() < deadline) {
+          const { rowCount } = await workspace.pool.query(
+            "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+            [pid],
+          );
+          if (rowCount === length) return;
+          await delay(10);
+        }
+      }
+
+      // Both requests queue behind the earlier write, the deletion first.
+      let finished = false;
+      const deletion = workspace.request("DELETE", `/etf-trades/${id}`);
+      await waitForQueue(1, () => finished);
+      const saving = workspace.request("POST", "/market-prices", quote).then((response) => {
+        finished = true;
+        return response;
+      });
+      await waitForQueue(2, () => finished);
+      await earlierWrite.query("COMMIT");
+
+      const [deleted, saved] = await Promise.all([deletion, saving]);
+      assert.equal(deleted.statusCode, 204, deleted.body);
+      assert.equal(saved.statusCode, 400, saved.body);
+      assert.ok(saved.json().fieldErrors.ticker);
+    } finally {
+      earlierWrite.release(true);
+    }
+
+    await workspace.trade(accountId);
+    assert.equal((await workspace.holdings(accountId)).holdings[0].valuation, "awaiting_price");
   },
 );
