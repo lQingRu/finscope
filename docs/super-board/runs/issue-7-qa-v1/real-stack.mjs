@@ -1,14 +1,16 @@
 // Checks issue 7 price entry on the Investments page against the real API and a disposable PostgreSQL database.
 // Only Google sign-in is replaced. Run from the repository root:
 //   FINSCOPE_TEST_DATABASE_URL=... node docs/super-board/runs/issue-7-qa-v1/real-stack.mjs
+// Set FINSCOPE_EVIDENCE_DIR to save the screenshots of a later round elsewhere.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const out = dirname(fileURLToPath(import.meta.url));
-const root = resolve(out, "../../../..");
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, "../../../..");
+const out = resolve(process.env.FINSCOPE_EVIDENCE_DIR || here);
 const load = async (app, name) => import(pathToFileURL(createRequire(join(root, app, "package.json")).resolve(name)).href);
 const api = (path) => import(pathToFileURL(join(root, "apps/api/src", path)).href);
 const { default: pg } = await load("apps/api", "pg");
@@ -91,6 +93,7 @@ const es3 = page.getByRole("article").filter({ hasText: "ES3 · SGX" });
 const g3b = page.getByRole("article").filter({ hasText: "G3B · SGX" });
 const metric = (scope, label, value) => scope.locator("article > dl").or(scope.locator("> dl")).getByText(label, { exact: true })
   .locator("xpath=following-sibling::dd").getByText(value, { exact: true }).waitFor();
+const holdingsStatus = page.getByRole("region", { name: "Holdings status" });
 const fits = async (label) => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, label);
 const investments = new URL(`/investments?account=${main.id}`, address).href;
 const enter = async (card, action, date, price) => {
@@ -119,7 +122,8 @@ try {
     await metric(g3b, "Units", "4");
     await metric(g3b, "Remaining cost basis", "SGD 12.00");
     await page.goto(address);
-    await page.getByText("Partial valuation · 1 holding awaiting a price").waitFor();
+    await holdingsStatus.getByText("1 holding awaiting a price", { exact: true }).waitFor();
+    assert.equal(await holdingsStatus.getByText(/SGD/).count(), 0);
     await shot("overview-partial-desktop");
   });
   await step("AC4 a future date and nonpositive prices keep the active SGD 62 quote, in the form and through the API", async () => {
@@ -182,15 +186,22 @@ try {
     await metric(es3, "Market value", "SGD 930.00");
   });
   await step("AC3 the first quote for the last unpriced holding completes the total", async () => {
-    await enter(g3b, "Enter price", "2026-11-10", "3.5");
-    await metric(g3b, "Market value", "SGD 14.00");
     await page.setViewportSize({ width: 1920, height: 1080 });
     await page.goto(address);
-    await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
+    await holdingsStatus.getByText("1 holding awaiting a price", { exact: true }).waitFor();
+    // Move between pages with links, so the partial status loaded above is still cached when Overview reopens.
+    await page.getByRole("region", { name: "Financial accounts" }).getByRole("link", { name: /ETF brokerage/ }).click();
+    await enter(g3b, "Enter price", "2026-11-10", "3.5");
+    await metric(g3b, "Market value", "SGD 14.00");
+    await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Overview" }).click();
     // Cash 2000 − 502 − 602 − 12 + 324 = 1208, plus 930 and 14.
-    await page.getByText("SGD 2,152.00", { exact: true }).first().waitFor();
-    assert.equal(await page.getByText(/Partial valuation/).count(), 0);
+    await holdingsStatus.getByText("SGD 2,152.00", { exact: true }).waitFor();
+    assert.equal(await page.getByText(/holdings? awaiting (a )?price/).count(), 0);
     await shot("overview-complete-desktop");
+    await page.setViewportSize({ width: 375, height: 667 });
+    await holdingsStatus.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    await fits("Overview at 375px");
+    await shot("overview-complete-mobile");
   });
   await step("AC5 direct reads and writes need the authorised owner", async () => {
     const payload = { ticker: "ES3", exchange: "SGX", currency: "SGD", date: "2026-11-11", price: "99" };
