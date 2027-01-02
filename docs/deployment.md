@@ -26,25 +26,25 @@ Start `pnpm --filter @finscope/api dev` and `pnpm --filter @finscope/web dev` in
 5. Configure Google and bootstrap the owner as described below.
 6. Create a GitHub Actions environment named `production`. Limit its deployment branches to `main`, and add the secrets and variables below. [GitHub deployment environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 
-| Location | Name | Value |
-| --- | --- | --- |
-| Render environment | `DATABASE_URL` | Supabase session pooler URI |
-| Render environment | `CORS_ORIGIN` | Pages production HTTPS origin |
-| Render environment | `SENTRY_DSN` | Sentry Node.js project DSN |
-| Render environment | `SUPABASE_URL` | Supabase project HTTPS origin |
-| Render environment | `SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key with the `sb_publishable_` prefix |
-| Render environment | `FINSCOPE_OWNER_USER_ID` | Designated owner's Supabase Auth user UUID |
-| Render environment | `FINSCOPE_OWNER_GOOGLE_SUB` | Designated owner's Google identity `provider_id` |
-| Render secret file | `supabase-ca.crt` | Supabase CA certificate text |
-| GitHub production secret | `RENDER_API_KEY` | Render API key |
-| GitHub production secret | `CLOUDFLARE_API_TOKEN` | Cloudflare Pages token |
-| GitHub production variable | `RENDER_SERVICE_ID` | Render web service identifier |
-| GitHub production variable | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account identifier |
-| GitHub production variable | `CLOUDFLARE_PAGES_PROJECT` | Direct Upload project name |
-| GitHub production variable | `API_ORIGIN` | Render HTTPS origin |
-| GitHub production variable | `WEB_ORIGIN` | Pages production HTTPS origin, matching `CORS_ORIGIN` |
-| GitHub production variable | `SUPABASE_URL` | Same Supabase project origin as Render |
-| GitHub production variable | `SUPABASE_PUBLISHABLE_KEY` | Same Supabase publishable key as Render |
+| Location                   | Name                        | Value                                                      |
+| -------------------------- | --------------------------- | ---------------------------------------------------------- |
+| Render environment         | `DATABASE_URL`              | Supabase session pooler URI                                |
+| Render environment         | `CORS_ORIGIN`               | Pages production HTTPS origin                              |
+| Render environment         | `SENTRY_DSN`                | Sentry Node.js project DSN                                 |
+| Render environment         | `SUPABASE_URL`              | Supabase project HTTPS origin                              |
+| Render environment         | `SUPABASE_PUBLISHABLE_KEY`  | Supabase publishable key with the `sb_publishable_` prefix |
+| Render environment         | `FINSCOPE_OWNER_USER_ID`    | Designated owner's Supabase Auth user UUID                 |
+| Render environment         | `FINSCOPE_OWNER_GOOGLE_SUB` | Designated owner's Google identity `provider_id`           |
+| Render secret file         | `supabase-ca.crt`           | Supabase CA certificate text                               |
+| GitHub production secret   | `RENDER_API_KEY`            | Render API key                                             |
+| GitHub production secret   | `CLOUDFLARE_API_TOKEN`      | Cloudflare Pages token                                     |
+| GitHub production variable | `RENDER_SERVICE_ID`         | Render web service identifier                              |
+| GitHub production variable | `CLOUDFLARE_ACCOUNT_ID`     | Cloudflare account identifier                              |
+| GitHub production variable | `CLOUDFLARE_PAGES_PROJECT`  | Direct Upload project name                                 |
+| GitHub production variable | `API_ORIGIN`                | Render HTTPS origin                                        |
+| GitHub production variable | `WEB_ORIGIN`                | Pages production HTTPS origin, matching `CORS_ORIGIN`      |
+| GitHub production variable | `SUPABASE_URL`              | Same Supabase project origin as Render                     |
+| GitHub production variable | `SUPABASE_PUBLISHABLE_KEY`  | Same Supabase publishable key as Render                    |
 
 Use origins without paths or trailing slashes. Render provides `PORT` and sets `RENDER=true`. The API requires `SENTRY_DSN` on Render and verifies that the SDK can configure a client at startup. The DSN is optional for local development and the GitHub Actions smoke test. The workflow passes `VITE_API_URL`, `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` to Vite at build time. These values are public. Keep the Google client secret in Supabase and the database connection and owner configuration in Render.
 
@@ -67,12 +67,12 @@ Use origins without paths or trailing slashes. Render provides `PORT` and sets `
 
 The [Verify and deploy workflow](../.github/workflows/deployment.yml) runs different jobs depending on how it starts.
 
-| Trigger | Jobs that run |
-| --- | --- |
-| Open or update a pull request | `verify` checks the change before merge. Find the result in the pull request's **Checks** tab. |
-| Push or merge into `main` | `verify` checks the resulting commit on `main`. |
-| Run the workflow manually on a feature branch | `verify` checks the selected branch. |
-| Run the workflow manually on `main` | `verify` runs first, then `deploy` releases the selected commit to production if verification passes. |
+| Trigger                                       | Jobs that run                                                                                         |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Open or update a pull request                 | `verify` checks the change before merge. Find the result in the pull request's **Checks** tab.        |
+| Push or merge into `main`                     | `verify` checks the resulting commit on `main`.                                                       |
+| Run the workflow manually on a feature branch | `verify` checks the selected branch.                                                                  |
+| Run the workflow manually on `main`           | `verify` runs first, then `deploy` releases the selected commit to production if verification passes. |
 
 ### Before merge
 
@@ -96,11 +96,11 @@ If the API stays unavailable, inspect Render logs and confirm the Supabase proje
 2. On both viewport sizes, verify that the form is usable and that **Financial accounts** shows the two dated balances, SGD 3,000 total balance, and SGD 0 for income and expenses on a fresh workspace. Sign out, refresh, and sign in again to confirm the entries remain. Rerun the deployment workflow and confirm the same entries and amounts are still present.
 3. Sign in from a private browser as the second Google identity. Verify the page says **Access restricted**. Check both direct API methods while signed out and using each Google identity. The expected responses are below. Browser DevTools shows the Supabase access token in the finance request's Authorization header after sign-in. Keep it in your own terminal session and clear it after the checks.
 
-| Caller | GET `/financial-accounts` | POST `/financial-accounts` |
-| --- | --- | --- |
-| Signed out | 401 | 401 |
-| Different Google identity | 403 | 403 |
-| Configured owner | 200 | 201 with a valid body |
+| Caller                    | GET `/financial-accounts` | POST `/financial-accounts` |
+| ------------------------- | ------------------------- | -------------------------- |
+| Signed out                | 401                       | 401                        |
+| Different Google identity | 403                       | 403                        |
+| Configured owner          | 200                       | 201 with a valid body      |
 
 Use the Render origin in `API_ORIGIN`. This Bash example prompts for the token without echoing it. Press Enter for a signed-out request. Run the signed-out and non-owner POST checks with the body below, then verify the owner’s account list contains no account named `Access check`. Before repeating the POST with the owner token, replace the example body with the details of an account you intend to save.
 
@@ -155,4 +155,4 @@ psql "$FINSCOPE_RESTORE_TARGET_URL" -v ON_ERROR_STOP=1 -c '
 
 Compare the restored names, dates and amounts with the source, including the SGD 3,000 bank opening balance and SGD 0 brokerage opening balance. Start a separate API against the restored database using the same Supabase Auth project and owner values. Check `/health` and the owner's `GET /financial-accounts` response, including zero income and expenses. Record the restore date, backup timestamp and results without including account data or connection credentials. Store the dump with restricted access and encryption.
 
-The backup includes financial accounts, active transactions, transfers and ETF trades, retained deletion records, and the migration history. Supabase Auth is managed separately. Recovery into a replacement Auth project requires bootstrapping the same Google identity, checking its provider ID against the recorded owner value and remapping the old owner UUID to the new UUID in the restored database before starting the API. Keep the production connection pointed at the current data until a replacement has passed verification.
+The backup includes financial accounts, active transactions, transfers and ETF trades, dated market prices, retained deletion records, and the migration history. Supabase Auth is managed separately. Recovery into a replacement Auth project requires bootstrapping the same Google identity, checking its provider ID against the recorded owner value and remapping the old owner UUID to the new UUID in the restored database before starting the API. Keep the production connection pointed at the current data until a replacement has passed verification.

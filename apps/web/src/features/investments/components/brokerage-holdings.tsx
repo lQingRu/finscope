@@ -16,6 +16,7 @@ import {
   isNotFound,
 } from "../api/etf-trade-api";
 import { EtfTradeForm } from "./etf-trade-form";
+import { MarketPriceForm } from "./market-price-form";
 import { formatDate, formatSgd, formatPreciseSgd } from "../../../shared/utils/financial-format";
 
 type Notice = { message: string; error?: true };
@@ -23,6 +24,10 @@ type Notice = { message: string; error?: true };
 const unavailableTrade: Notice = { message: "This trade is no longer available.", error: true };
 const deniedSave: Notice = {
   message: "FinScope couldn’t save this trade because access was denied.",
+  error: true,
+};
+const deniedPrice: Notice = {
+  message: "FinScope couldn’t save this price because access was denied.",
   error: true,
 };
 const deniedDeletion: Notice = {
@@ -185,7 +190,7 @@ function TradeHistoryEntry({
         </h4>
         <p className="my-3 text-sm">
           This removes the {securityName(trade)} trade and reverses its effect on the holding and
-          brokerage cash.
+          brokerage cash. Deleting your last trade in an ETF also removes its saved market prices.
         </p>
         {remove.isError && (
           <p role="alert" className="mb-3 text-sm text-danger">
@@ -209,6 +214,128 @@ function TradeHistoryEntry({
         </div>
       </dialog>
     </li>
+  );
+}
+
+function HoldingCard({
+  account,
+  token,
+  queryKey,
+  holding,
+  trades,
+  onEntryClosed,
+}: HoldingProps & {
+  holding: EtfHolding;
+  trades: EtfTrade[];
+  onEntryClosed: (notice: Notice) => void;
+}) {
+  const [pricing, setPricing] = useState(false);
+  const [notice, setNotice] = useState("");
+  const priceButton = useRef<HTMLButtonElement>(null);
+  const { marketPrice } = holding;
+  const name = securityName(holding);
+  const priceAction = marketPrice ? "Update price" : "Enter price";
+
+  function finishPricing() {
+    setPricing(false);
+    priceButton.current?.focus();
+  }
+
+  return (
+    <article className="min-w-0 rounded-lg border border-line p-4">
+      <header className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <h4 className="min-w-0 font-semibold [overflow-wrap:anywhere]">{name}</h4>
+        <span className="text-sm text-muted">
+          {marketPrice ? (
+            <>
+              Priced on <time dateTime={marketPrice.date}>{formatDate(marketPrice.date)}</time>
+            </>
+          ) : holding.valuation === "closed" ? (
+            "Closed position"
+          ) : (
+            "Awaiting price"
+          )}
+        </span>
+      </header>
+      <Metrics
+        entries={[
+          ["Units", holding.units],
+          ["Remaining cost basis", formatPreciseSgd(holding.costBasis)],
+          [
+            "Average cost per unit",
+            holding.averageCost === null ? "—" : formatPreciseSgd(holding.averageCost),
+          ],
+          ["Total fees", formatSgd(holding.fees)],
+          ["Realised P&L", formatPreciseSgd(holding.realisedPnl)],
+          ["Market price per unit", marketPrice ? formatPreciseSgd(marketPrice.price) : "—"],
+          [
+            "Market value",
+            holding.marketValue === null ? "—" : formatPreciseSgd(holding.marketValue),
+          ],
+          [
+            "Unrealised P&L",
+            holding.unrealisedPnl === null ? "—" : formatPreciseSgd(holding.unrealisedPnl),
+          ],
+        ]}
+      />
+      {holding.valuation !== "closed" && (
+        <Button
+          ref={priceButton}
+          className="mt-3"
+          variant="outline"
+          aria-label={`${priceAction} for ${name}`}
+          aria-expanded={pricing}
+          onClick={() => {
+            setNotice("");
+            setPricing(true);
+          }}
+        >
+          {priceAction}
+        </Button>
+      )}
+      {pricing && (
+        <MarketPriceForm
+          holding={holding}
+          name={name}
+          token={token}
+          queryKey={queryKey}
+          onCancel={finishPricing}
+          onAccessDenied={() => onEntryClosed(deniedPrice)}
+          onSaved={(saved) => {
+            const later =
+              marketPrice && marketPrice.date > saved.date
+                ? ` The valuation still uses the later quote from ${formatDate(marketPrice.date)}.`
+                : "";
+            setNotice(
+              `Saved ${formatPreciseSgd(saved.price)} for ${formatDate(saved.date)}.${later}`,
+            );
+            finishPricing();
+          }}
+        />
+      )}
+      {notice && (
+        <p role="status" className="mt-3 text-sm text-positive">
+          {notice}
+        </p>
+      )}
+      <details className="mt-4 border-t border-line pt-3">
+        <summary className="min-h-9 cursor-pointer text-sm font-semibold">
+          Trades and cash movements
+        </summary>
+        <ul className="divide-y divide-line">
+          {trades.map((trade) => (
+            <TradeHistoryEntry
+              key={trade.id}
+              account={account}
+              token={token}
+              queryKey={queryKey}
+              trade={trade}
+              onEntryClosed={onEntryClosed}
+            />
+          ))}
+        </ul>
+      </details>
+    </article>
   );
 }
 
@@ -309,61 +436,17 @@ export function BrokerageHoldings({
       )}
       <div className="grid gap-3">
         {data?.holdings.map((holding) => (
-          <article
+          <HoldingCard
             key={JSON.stringify([holding.ticker, holding.exchange])}
-            className="min-w-0 rounded-lg border border-line p-4"
-          >
-            <header className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-              <h4 className="min-w-0 font-semibold [overflow-wrap:anywhere]">
-                {securityName(holding)}
-              </h4>
-              <span className="text-sm text-muted">
-                {holding.valuation === "awaiting_price" ? "Awaiting price" : "Closed position"}
-              </span>
-            </header>
-            <Metrics
-              entries={[
-                ["Units", holding.units],
-                ["Remaining cost basis", formatPreciseSgd(holding.costBasis)],
-                [
-                  "Average cost per unit",
-                  holding.averageCost === null ? "—" : formatPreciseSgd(holding.averageCost),
-                ],
-                ["Total fees", formatSgd(holding.fees)],
-                ["Realised P&L", formatPreciseSgd(holding.realisedPnl)],
-                [
-                  "Market value",
-                  holding.marketValue === null ? "—" : formatPreciseSgd(holding.marketValue),
-                ],
-                [
-                  "Unrealised P&L",
-                  holding.unrealisedPnl === null ? "—" : formatPreciseSgd(holding.unrealisedPnl),
-                ],
-              ]}
-            />
-            <details className="mt-4 border-t border-line pt-3">
-              <summary className="min-h-9 cursor-pointer text-sm font-semibold">
-                Trades and cash movements
-              </summary>
-              <ul className="divide-y divide-line">
-                {data.trades
-                  .filter(
-                    (trade) =>
-                      trade.ticker === holding.ticker && trade.exchange === holding.exchange,
-                  )
-                  .map((trade) => (
-                    <TradeHistoryEntry
-                      key={trade.id}
-                      account={account}
-                      token={token}
-                      queryKey={queryKey}
-                      trade={trade}
-                      onEntryClosed={closeEntry}
-                    />
-                  ))}
-              </ul>
-            </details>
-          </article>
+            account={account}
+            token={token}
+            queryKey={queryKey}
+            holding={holding}
+            trades={data.trades.filter(
+              (trade) => trade.ticker === holding.ticker && trade.exchange === holding.exchange,
+            )}
+            onEntryClosed={closeEntry}
+          />
         ))}
       </div>
     </section>

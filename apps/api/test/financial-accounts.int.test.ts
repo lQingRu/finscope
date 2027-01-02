@@ -58,6 +58,7 @@ test("direct reads and writes reject missing and unverified tokens and another G
         recordTrade: async () => assert.fail("Unauthorized trade write reached storage"),
         updateTrade: async () => assert.fail("Unauthorized trade correction reached storage"),
         deleteTrade: async () => assert.fail("Unauthorized trade deletion reached storage"),
+        saveMarketPrice: async () => assert.fail("Unauthorized market price write reached storage"),
         readHoldings: async () => assert.fail("Unauthorized holdings read reached storage"),
         readPortfolio: async () => assert.fail("Unauthorized portfolio read reached storage"),
       },

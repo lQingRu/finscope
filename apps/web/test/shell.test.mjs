@@ -405,7 +405,7 @@ const buyTrade = {
 const openHolding = {
   ticker: "EXAMPLE", exchange: "SGX", currency: "SGD", units: "3",
   costBasis: "31.37037034", averageCost: "10.45679011", fees: "1.00", realisedPnl: "0.00",
-  valuation: "awaiting_price", marketValue: null, unrealisedPnl: null,
+  valuation: "awaiting_price", marketPrice: null, marketValue: null, unrealisedPnl: null,
 };
 
 function fitsViewport(page) {
@@ -1968,7 +1968,7 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 375, height: 667
     });
     const holding = (units, costBasis, fees, realisedPnl) => ({
       ...security, units, costBasis, averageCost: "55.20", fees, realisedPnl,
-      valuation: "awaiting_price", marketValue: null, unrealisedPnl: null,
+      valuation: "awaiting_price", marketPrice: null, marketValue: null, unrealisedPnl: null,
     });
     let ledger = {
       holdings: [holding("20", "1104.00", "4.00", "0.00")],
@@ -2035,6 +2035,133 @@ for (const viewport of [{ width: 1920, height: 1080 }, { width: 375, height: 667
     assert.equal(await fitsViewport(page), true);
   });
 }
+
+test("values a holding from a dated market price and keeps the portfolio partial until every holding is priced", async (t) => {
+  for (const viewport of [{ width: 1280, height: 900 }, { width: 320, height: 700 }]) {
+    await t.test(`at ${viewport.width}px`, async (t) => {
+      const unpriced = {
+        exchange: "SGX", currency: "SGD", fees: "4.00", realisedPnl: "0.00",
+        valuation: "awaiting_price", marketPrice: null, marketValue: null, unrealisedPnl: null,
+      };
+      const holdings = [
+        { ...unpriced, ticker: "ES3", units: "20", costBasis: "1104.00", averageCost: "55.20" },
+        { ...unpriced, ticker: "G3B", units: "4", costBasis: "12.00", averageCost: "3.00" },
+      ];
+      // API results for the priced holding, taken from the issue's worked example.
+      const valuations = {
+        62: { marketPrice: { price: "62.00" }, marketValue: "1240.00", unrealisedPnl: "136.00" },
+        63: { marketPrice: { price: "63.00" }, marketValue: "1260.00", unrealisedPnl: "156.00" },
+      };
+      const replies = [];
+      const sent = [];
+      const page = await openWorkspace(t, {
+        viewport, accounts: [brokerageAccount], path: `/investments?account=${brokerageAccount.id}`,
+        readHoldings: (route) => route.fulfill({ json: { holdings, trades: [] } }),
+        write: async (route) => {
+          assert.equal(new URL(route.request().url()).pathname, "/market-prices");
+          const input = route.request().postDataJSON();
+          sent.push(input);
+          const rejected = replies.shift();
+          if (rejected) return route.fulfill(rejected);
+          const { marketPrice, ...amounts } = valuations[input.price];
+          Object.assign(holdings.find(({ ticker }) => ticker === input.ticker), amounts, {
+            valuation: "priced", marketPrice: { ...marketPrice, date: input.date },
+          });
+          return route.fulfill({ json: { ...input, price: marketPrice.price } });
+        },
+        beforeGoto: async (page) => {
+          await page.route(`${apiOrigin}/portfolio`, (route) => route.fulfill({ json: {
+            currency: "SGD", knownSubtotal: "2136.00", valuation: "partial",
+            unpricedHoldings: holdings.filter(({ valuation }) => valuation === "awaiting_price").length,
+          } }));
+        },
+      });
+      const priced = page.getByRole("article").filter({ hasText: "ES3 · SGX" });
+      const waiting = page.getByRole("article").filter({ hasText: "G3B · SGX" });
+      // Currency formatting separates the code and amount with a non-breaking space.
+      const metric = async (card, label) =>
+        (await card.locator("dl > div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd").innerText()).replace("\u00a0", " ");
+      const date = priced.getByLabel("Quote date");
+      const price = priced.getByLabel("Market price per unit (SGD)");
+      const save = priced.getByRole("button", { name: "Save price" });
+      await priced.getByText("Awaiting price").waitFor();
+
+      await priced.getByRole("button", { name: "Enter price for ES3 · SGX" }).press("Enter");
+      await date.and(page.locator(":focus")).waitFor();
+      await date.fill("2026-06-10");
+      await price.fill("0");
+      await price.press("Enter");
+      await priced.getByText("Enter a positive SGD price").waitFor();
+      await price.fill("62");
+      await date.fill("9999-12-31");
+      await save.click();
+      await priced.getByText("Enter a quote date on or before today.").waitFor();
+      assert.deepEqual(sent, []);
+
+      await date.fill("2026-06-10");
+      replies.push({ status: 503, json: { status: "unavailable" } });
+      await save.click();
+      await priced.getByRole("alert").filter({ hasText: "couldn’t confirm the price was saved" }).waitFor();
+      const noTrades = "Record a trade in this ETF before entering its price.";
+      replies.push({ status: 400, json: { status: "invalid_request", fieldErrors: { ticker: noTrades } } });
+      await save.click();
+      await priced.getByRole("alert").filter({ hasText: noTrades }).waitFor();
+      await save.click();
+      await priced.getByRole("status").filter({ hasText: "Saved SGD 62.00 for 10 Jun 2026." }).waitFor();
+      await priced.getByRole("button", { name: "Update price for ES3 · SGX" }).and(page.locator(":focus")).waitFor();
+      assert.equal(await metric(priced, "Market price per unit"), "SGD 62.00");
+      assert.equal(await metric(priced, "Market value"), "SGD 1,240.00");
+      assert.equal(await metric(priced, "Unrealised P&L"), "SGD 136.00");
+      await priced.getByText("Priced on 10 Jun 2026").waitFor();
+
+      await priced.getByRole("button", { name: "Update price for ES3 · SGX" }).press("Enter");
+      await date.fill("2026-06-10");
+      await price.fill("63");
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+      await save.click();
+      await priced.getByRole("status").filter({ hasText: "Saved SGD 63.00" }).waitFor();
+      assert.equal(await metric(priced, "Market value"), "SGD 1,260.00");
+      assert.equal(await metric(priced, "Unrealised P&L"), "SGD 156.00");
+      assert.equal(await metric(priced, "Units"), "20");
+      assert.equal(await metric(priced, "Remaining cost basis"), "SGD 1,104.00");
+
+      await waiting.getByText("Awaiting price").waitFor();
+      assert.equal(await metric(waiting, "Units"), "4");
+      assert.equal(await metric(waiting, "Remaining cost basis"), "SGD 12.00");
+      assert.equal(await metric(waiting, "Market value"), "—");
+      assert.deepEqual(sent.at(-1), { ticker: "ES3", exchange: "SGX", currency: "SGD", date: "2026-06-10", price: "63" });
+
+      await page.goto(address);
+      const status = page.getByRole("region", { name: "Holdings status" });
+      await status.getByText("1 holding awaiting a price", { exact: true }).waitFor();
+      assert.equal(await status.getByText(/SGD/).count(), 0);
+    });
+  }
+});
+
+test("requires fresh holdings after a market price save is denied", async (t) => {
+  let holdingsStatus = 200;
+  const page = await openWorkspace(t, {
+    path: `/investments?account=${brokerageAccount.id}`, accounts: [brokerageAccount],
+    readHoldings: (route) => holdingsStatus === 200
+      ? route.fulfill({ json: { holdings: [openHolding], trades: [] } })
+      : route.fulfill({ status: holdingsStatus, json: { status: "unavailable" } }),
+    write: (route) => {
+      holdingsStatus = 503;
+      return route.fulfill({ status: 403, json: { status: "forbidden" } });
+    },
+  });
+  const holdings = page.getByRole("region", { name: "Brokerage holdings" });
+  await holdings.getByRole("button", { name: /^Enter price for/ }).click();
+  await holdings.getByLabel("Market price per unit (SGD)").fill("62");
+  await holdings.getByRole("button", { name: "Save price" }).click();
+  await holdings.getByRole("alert").filter({ hasText: "FinScope couldn’t save this price because access was denied." }).waitFor();
+  await holdings.getByRole("alert").filter({ hasText: "FinScope couldn’t load these holdings." }).waitFor();
+  assert.equal(await holdings.getByRole("article").count(), 0);
+  holdingsStatus = 200;
+  await holdings.getByRole("button", { name: "Try again" }).press("Enter");
+  await holdings.getByRole("article").waitFor();
+});
 
 const firstQuickActionField = {
   "Record a transaction": "Financial account",

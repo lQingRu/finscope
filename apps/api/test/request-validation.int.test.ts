@@ -48,6 +48,7 @@ test("Fastify request validation preserves error shapes and passes normalized va
         recordTrade: unexpectedRepositoryCall,
         updateTrade: unexpectedRepositoryCall,
         deleteTrade: unexpectedRepositoryCall,
+        saveMarketPrice: unexpectedRepositoryCall,
         readHoldings: unexpectedRepositoryCall,
         readPortfolio: unexpectedRepositoryCall,
       },

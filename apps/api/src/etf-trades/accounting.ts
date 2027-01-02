@@ -61,16 +61,31 @@ export function calculateTradeAmounts(trades: LedgerTrade[]):
   return { status: "calculated", amounts };
 }
 
-type HoldingTotals = { ticker: string; exchange: string; units: string; cost: string; fees: string; realised: string };
+type AppliedPrice = EtfHolding["marketPrice"];
+type HoldingTotals = {
+  ticker: string; exchange: string; units: string; cost: string; fees: string; realised: string;
+  marketPrice: AppliedPrice;
+};
 
-export function summarizeHolding({ ticker, exchange, units, cost, fees, realised }: HoldingTotals): EtfHolding {
+function valueHolding(units: Decimal, cost: string, marketPrice: AppliedPrice):
+  Pick<EtfHolding, "valuation" | "marketPrice" | "marketValue" | "unrealisedPnl"> {
+  if (units.lte(0)) return { valuation: "closed", marketPrice: null, marketValue: "0.00", unrealisedPnl: "0.00" };
+  if (!marketPrice) return { valuation: "awaiting_price", marketPrice: null, marketValue: null, unrealisedPnl: null };
+  const marketValue = units.times(marketPrice.price);
+  return {
+    valuation: "priced",
+    marketPrice: { price: formatSgd(marketPrice.price), date: marketPrice.date },
+    marketValue: formatSgd(marketValue),
+    unrealisedPnl: formatSgd(marketValue.minus(cost)),
+  };
+}
+
+export function summarizeHolding({ ticker, exchange, units, cost, fees, realised, marketPrice }: HoldingTotals): EtfHolding {
   const amount = new SgdDecimal(units);
-  const open = amount.gt(0);
   return {
     ticker, exchange, currency: "SGD", units: amount.toFixed(), costBasis: formatSgd(cost),
-    averageCost: open ? formatSgd(new SgdDecimal(cost).dividedBy(amount).toDecimalPlaces(costDecimalPlaces)) : null,
+    averageCost: amount.gt(0) ? formatSgd(new SgdDecimal(cost).dividedBy(amount).toDecimalPlaces(costDecimalPlaces)) : null,
     fees: formatSgd(fees), realisedPnl: formatSgd(realised),
-    valuation: open ? "awaiting_price" : "closed",
-    marketValue: open ? null : "0.00", unrealisedPnl: open ? null : "0.00",
+    ...valueHolding(amount, cost, marketPrice),
   };
 }
