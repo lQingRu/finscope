@@ -209,7 +209,7 @@ test("opens the dedicated Accounts creation view from Overview Quick actions", a
   assert.equal(new URL(page.url()).pathname, "/accounts");
   assert.equal(new URL(page.url()).searchParams.get("open"), "true");
   assert.equal(await page.getByRole("link", { name: "Accounts", exact: true }).getAttribute("aria-current"), "page");
-  assert.equal(await page.getByRole("heading", { name: "Financial summary" }).count(), 0);
+  assert.equal(await page.getByRole("heading", { name: "Period summary" }).count(), 0);
   assert.equal(await page.getByRole("table").count(), 0);
   const chooseDate = form.getByRole("button", { name: "Choose date" });
   await chooseDate.press("Enter");
@@ -1898,7 +1898,7 @@ test("keeps the desktop Overview in place while editing and saving a cash transf
     },
   });
 
-  const overviewCard = page.locator("#overview-accounts-heading").locator("../..");
+  const overviewCard = page.getByRole("region", { name: "Financial accounts" });
   const before = await overviewCard.boundingBox();
   const trigger = page.getByRole("button", { name: "Quick actions" });
   await trigger.press("Enter");
@@ -2131,4 +2131,333 @@ test("edits and deletes eligible accounts on the Accounts destination", async (t
   await confirmation.getByRole("button", { name: "Delete account", exact: true }).click();
   await remove.waitFor({ state: "detached" });
   await page.getByRole("rowheader", { name: /Brokerage/ }).waitFor();
+});
+
+const juneSummary = {
+  currency: "SGD", balance: "3000.5012345678901234",
+  income: "500.00", expenses: "120.50", netCashflow: "379.50",
+  from: "2026-06-01", to: "2026-06-30",
+};
+const maySummary = { ...juneSummary, income: "80.00", expenses: "200.00", netCashflow: "-120.00", from: "2026-05-02", to: "2026-05-31" };
+const awaitingPrices = { currency: "SGD", valuation: "partial", knownSubtotal: "3000.50", unpricedHoldings: 2 };
+
+// Overview reads accounts, a custom period and the portfolio separately. Each reader can be replaced mid-test.
+async function openOverview(t, { accounts = [cashAccount, brokerageAccount], beforeGoto, viewport, ...readers } = {}) {
+  const reads = {
+    current: (route) => route.fulfill({ json: { accounts, summary: juneSummary } }),
+    period: (route) => route.fulfill({ json: { accounts, summary: maySummary } }),
+    portfolio: (route) => route.fulfill({ json: awaitingPrices }),
+    ...readers,
+  };
+  const page = await openWorkspace(t, {
+    accounts, viewport,
+    beforeGoto: async (page) => {
+      await beforeGoto?.(page);
+      await page.route(`${apiOrigin}/financial-accounts?*`, (route) => {
+        const query = new URL(route.request().url()).searchParams;
+        return query.has("from") ? reads.period(route, query) : reads.current(route);
+      });
+      await page.route(`${apiOrigin}/portfolio`, (route) => reads.portfolio(route));
+    },
+  });
+  const section = (name) => page.getByRole("region", { name, exact: true });
+  return {
+    page, reads,
+    cash: section("Current cash"), holdings: section("Holdings status"),
+    period: section("Period summary"), accounts: section("Financial accounts"),
+  };
+}
+
+async function applyPeriod(period, from, to) {
+  await period.getByLabel("Reporting start date").fill(from);
+  await period.getByLabel("Reporting end date").fill(to);
+  await period.getByRole("button", { name: "Apply period" }).press("Enter");
+}
+
+const unavailable = (route) => route.fulfill({ status: 503, json: { status: "unavailable" } });
+const fitsPageWidth = (page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+
+test("keeps current cash in place while a custom period loads and resets to the current month", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const requested = [];
+  const { page, cash, period, accounts } = await openOverview(t, {
+    period: async (route, query) => {
+      requested.push([query.get("from"), query.get("to")]);
+      await held;
+      return route.fulfill({ json: { accounts: [cashAccount, brokerageAccount], summary: maySummary } });
+    },
+  });
+
+  await cash.getByText("SGD 3,000.5012345678901234", { exact: true }).waitFor();
+  await period.getByText("SGD 379.50", { exact: true }).waitFor();
+  await period.getByRole("status").filter({ hasText: "1 Jun 2026 to 30 Jun 2026" }).waitFor();
+  assert.equal(await period.getByRole("button", { name: "This month" }).count(), 0);
+
+  await applyPeriod(period, "2026-05-02", "2026-05-31");
+  await period.getByRole("status").filter({ hasText: "Loading 2 May 2026 to 31 May 2026" }).waitFor();
+  assert.equal(await period.getByText("SGD").count(), 0);
+  assert.equal(await period.getByText("Pending", { exact: true }).count(), 3);
+  await cash.getByText("SGD 3,000.5012345678901234", { exact: true }).waitFor();
+  await accounts.getByText("SGD 1,000.00", { exact: true }).first().waitFor();
+
+  release();
+  await period.getByText("-SGD 120.00", { exact: true }).waitFor();
+  await period.getByRole("status").filter({ hasText: "2 May 2026 to 31 May 2026" }).waitFor();
+  assert.deepEqual(requested, [["2026-05-02", "2026-05-31"]]);
+  await cash.getByText("SGD 3,000.5012345678901234", { exact: true }).waitFor();
+
+  await period.getByRole("button", { name: "This month" }).press("Enter");
+  await period.getByText("SGD 379.50", { exact: true }).waitFor();
+  await period.getByLabel("Reporting start date").and(page.locator(":focus")).waitFor();
+  assert.equal(await period.getByRole("button", { name: "This month" }).count(), 0);
+});
+
+test("rejects an inverted reporting period without requesting it and accepts a single day", async (t) => {
+  const requested = [];
+  const { period } = await openOverview(t, {
+    period: (route, query) => {
+      requested.push([query.get("from"), query.get("to")]);
+      return route.fulfill({ json: { accounts: [], summary: { ...maySummary, from: query.get("from"), to: query.get("to") } } });
+    },
+  });
+  await period.getByText("SGD 379.50", { exact: true }).waitFor();
+
+  await applyPeriod(period, "2026-05-31", "2026-05-01");
+  await period.getByText("The start date must be on or before the end date.").waitFor();
+  assert.equal(await period.getByLabel("Reporting end date").getAttribute("aria-invalid"), "true");
+  await period.getByText("SGD 379.50", { exact: true }).waitFor();
+  await applyPeriod(period, "2026-05-31", "");
+  await period.getByText("Enter a valid reporting date.").waitFor();
+  assert.deepEqual(requested, []);
+
+  await applyPeriod(period, "2026-05-31", "2026-05-31");
+  await period.getByText("-SGD 120.00", { exact: true }).waitFor();
+  assert.deepEqual(requested, [["2026-05-31", "2026-05-31"]]);
+});
+
+test("moves the default period to the new month at midnight in Singapore", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const { page, reads, cash, period } = await openOverview(t, {
+    beforeGoto: (page) => page.clock.install({ time: new Date("2026-06-30T15:59:00Z") }),
+  });
+  await period.getByRole("status").filter({ hasText: "1 Jun 2026 to 30 Jun 2026" }).waitFor();
+  assert.equal(await period.getByLabel("Reporting end date").inputValue(), "2026-06-30");
+
+  const julySummary = { ...juneSummary, income: "0.00", expenses: "0.00", netCashflow: "0.00", from: "2026-07-01", to: "2026-07-31" };
+  reads.current = async (route) => {
+    await held;
+    return route.fulfill({ json: { accounts: [cashAccount], summary: julySummary } });
+  };
+  await page.clock.runFor(61_000);
+  await period.getByRole("status").filter({ hasText: "Loading this month" }).waitFor();
+  assert.equal(await period.getByText("Pending", { exact: true }).count(), 3);
+  assert.equal(await period.getByText("SGD").count(), 0);
+  await cash.getByText("SGD 3,000.5012345678901234", { exact: true }).waitFor();
+
+  release();
+  await period.getByRole("status").filter({ hasText: "1 Jul 2026 to 31 Jul 2026" }).waitFor();
+  assert.equal(await period.getByLabel("Reporting start date").inputValue(), "2026-07-01");
+  assert.equal(await period.getByLabel("Reporting end date").inputValue(), "2026-07-31");
+  assert.equal(await period.getByText("SGD 0.00", { exact: true }).count(), 3);
+});
+
+test("hides the ended month when its replacement fails and keeps dates being typed", async (t) => {
+  const { page, reads, period } = await openOverview(t, {
+    beforeGoto: (page) => page.clock.install({ time: new Date("2026-06-30T15:59:00Z") }),
+  });
+  await period.getByText("SGD 379.50", { exact: true }).waitFor();
+  await period.getByLabel("Reporting start date").fill("2026-06-15");
+
+  reads.current = unavailable;
+  await page.clock.runFor(61_000);
+  await period.getByRole("status").filter({ hasText: "Loading this month" }).waitFor();
+  await page.clock.runFor(5_000);
+  await period.getByRole("alert").filter({ hasText: "Period summary unavailable for this month." }).waitFor();
+  assert.equal(await period.getByText("SGD").count(), 0);
+  assert.equal(await period.getByLabel("Reporting start date").inputValue(), "2026-06-15");
+
+  reads.current = (route) => route.fulfill({ json: {
+    accounts: [cashAccount], summary: { ...juneSummary, income: "7.00", from: "2026-07-01", to: "2026-07-31" },
+  } });
+  await period.getByRole("button", { name: "Try again" }).press("Enter");
+  await period.getByText("SGD 7.00", { exact: true }).waitFor();
+  await period.getByRole("status").filter({ hasText: "1 Jul 2026 to 31 Jul 2026" }).waitFor();
+});
+
+test("shows awaiting prices without repeating cash and keeps the complete valuation", async (t) => {
+  const { page, reads, holdings } = await openOverview(t);
+  await holdings.getByText("2 holdings awaiting prices").waitFor();
+  assert.equal(await holdings.getByText("SGD").count(), 0);
+
+  reads.portfolio = (route) => route.fulfill({ json: {
+    currency: "SGD", valuation: "complete", knownSubtotal: "3000.5012345678901234", unpricedHoldings: 0,
+  } });
+  await page.reload();
+  await holdings.getByText("SGD 3,000.5012345678901234", { exact: true }).waitFor();
+  assert.equal(await holdings.getByText(/awaiting prices?$/).count(), 0);
+});
+
+test("contains each Overview request failure to its own section and recovers on retry", async (t) => {
+  const { page, reads, cash, holdings, period, accounts } = await openOverview(t, { portfolio: unavailable, period: unavailable });
+  const ready = reads.current;
+
+  await holdings.getByRole("alert").filter({ hasText: "Portfolio valuation unavailable." }).waitFor();
+  await cash.getByText("SGD 3,000.5012345678901234", { exact: true }).waitFor();
+  reads.portfolio = (route) => route.fulfill({ json: { ...awaitingPrices, unpricedHoldings: 1 } });
+  await holdings.getByRole("button", { name: "Try again" }).press("Enter");
+  await holdings.getByText("1 holding awaiting a price").waitFor();
+
+  await applyPeriod(period, "2026-05-02", "2026-05-31");
+  await period.getByRole("alert").filter({ hasText: "2 May 2026 to 31 May 2026" }).waitFor();
+  assert.equal(await period.getByText("SGD").count(), 0);
+  await cash.getByText("SGD 3,000.5012345678901234", { exact: true }).waitFor();
+  reads.period = (route) => route.fulfill({ json: { accounts: [], summary: maySummary } });
+  await period.getByRole("button", { name: "Try again" }).press("Enter");
+  await period.getByText("-SGD 120.00", { exact: true }).waitFor();
+
+  reads.current = unavailable;
+  await page.reload();
+  await accounts.getByRole("alert").waitFor();
+  await cash.getByRole("alert").waitFor();
+  await holdings.getByText("1 holding awaiting a price").waitFor();
+  await applyPeriod(period, "2026-05-02", "2026-05-31");
+  await period.getByText("-SGD 120.00", { exact: true }).waitFor();
+  reads.current = ready;
+  await accounts.getByRole("button", { name: "Try again" }).press("Enter");
+  await cash.getByText("SGD 3,000.5012345678901234", { exact: true }).waitFor();
+  await accounts.getByRole("link", { name: cashAccount.name }).waitFor();
+});
+
+test("restricts the workspace when a period request is denied", async (t) => {
+  const denied = (route) => route.fulfill({ status: 403, json: { status: "forbidden" } });
+  const { page, reads, cash, period } = await openOverview(t);
+  await cash.getByText("SGD 3,000.5012345678901234", { exact: true }).waitFor();
+  reads.period = denied;
+  reads.current = denied;
+  await applyPeriod(period, "2026-05-02", "2026-05-31");
+  await page.getByRole("heading", { name: "Access restricted" }).waitFor();
+  await page.getByRole("link", { name: "Accounts", exact: true }).click();
+  await page.getByRole("heading", { name: "Access restricted" }).waitFor();
+  assert.equal(await page.getByText("SGD").count(), 0);
+});
+
+test("explains empty Overview sections and links to opening an account", async (t) => {
+  const noAccounts = await openOverview(t, { accounts: [], portfolio: unavailable });
+  await noAccounts.cash.getByText(/^No cash recorded yet/).waitFor();
+  assert.equal(await noAccounts.cash.getByText("SGD").count(), 0);
+  await noAccounts.holdings.getByText(/^No brokerage accounts yet/).waitFor();
+  assert.equal(await noAccounts.holdings.getByRole("alert").count(), 0);
+  await noAccounts.accounts.getByText("No financial accounts yet.").waitFor();
+  await noAccounts.accounts.getByRole("link", { name: "Open your first financial account" }).press("Enter");
+  await noAccounts.page.getByRole("region", { name: "Open a financial account" }).waitFor();
+
+  const bankOnly = await openOverview(t, { accounts: [{ ...cashAccount, balance: "0.00" }] });
+  await bankOnly.holdings.getByText(/^No brokerage accounts yet/).waitFor();
+  await bankOnly.accounts.getByText("SGD 0.00", { exact: true }).waitFor();
+});
+
+test("opens the matching account from each Overview account link", async (t) => {
+  const { page, accounts } = await openOverview(t, { viewport: { width: 1024, height: 500 }, accounts: [
+    ...Array.from({ length: 12 }, (_, index) => ({
+      ...cashAccount, id: `50000000-0000-4000-8000-0000000001${String(index).padStart(2, "0")}`, name: `Savings ${index + 1}`,
+    })),
+    brokerageAccount,
+  ] });
+
+  await accounts.getByRole("link", { name: "Savings 12", exact: true }).press("Enter");
+  const row = page.getByRole("heading", { name: "Savings 12", exact: true });
+  await row.and(page.locator(":focus")).waitFor();
+  assert.equal(new URL(page.url()).pathname, "/accounts");
+  await page.waitForFunction((element) => {
+    const { top, bottom } = element.getBoundingClientRect();
+    return top >= 0 && bottom <= window.innerHeight;
+  }, await row.elementHandle());
+  await page.goBack();
+  await accounts.getByRole("link", { name: brokerageAccount.name, exact: true }).press("Enter");
+  await page.getByRole("heading", { name: "Investments", exact: true }).and(page.locator(":focus")).waitFor();
+  await page.getByRole("region", { name: "Brokerage holdings" }).waitFor();
+  const { pathname, searchParams } = new URL(page.url());
+  assert.equal(pathname, "/investments");
+  assert.equal(searchParams.get("account"), brokerageAccount.id);
+});
+
+test("fits added full-width and paired sections into the Overview grid without moving existing ones", async (t) => {
+  const { page, cash, holdings, period, accounts } = await openOverview(t, {
+    viewport: { width: 1440, height: 1000 },
+    accounts: [{ ...cashAccount, name: "W".repeat(100), balance: "999999999999.9912345678901234" }, brokerageAccount],
+  });
+  await accounts.getByText("SGD 999,999,999,999.9912345678901234", { exact: true }).waitFor();
+  await holdings.getByText("2 holdings awaiting prices").waitFor();
+  const sections = [cash, holdings, period, accounts];
+  const layout = () => Promise.all(sections.map((section) => section.boundingBox()));
+  const before = await layout();
+  assert.equal(before[0].y, before[1].y);
+  assert.ok(before[0].x + before[0].width < before[1].x);
+  assert.equal(before[2].width, before[3].width);
+
+  // The fixture sections use the same public markup as OverviewSection.
+  await accounts.evaluate((section) => {
+    for (const [name, span] of [["Fixture trend", "full"], ["Fixture spending", "half"], ["Fixture activity", "half"]]) {
+      const added = document.createElement("section");
+      added.className = section.className;
+      added.dataset.span = span;
+      added.setAttribute("aria-label", name);
+      added.textContent = `${name}: SGD 123.45`;
+      section.parentElement.append(added);
+    }
+  });
+  const [trend, spending, activity] = ["Fixture trend", "Fixture spending", "Fixture activity"]
+    .map((name) => page.getByRole("region", { name }));
+  assert.deepEqual(await layout(), before);
+  const [full, left, right] = await Promise.all([trend, spending, activity].map((section) => section.boundingBox()));
+  assert.equal(full.width, before[2].width);
+  assert.equal(left.y, right.y);
+  assert.equal(left.width, right.width);
+  assert.equal(new URL(page.url()).pathname, "/");
+  await page.getByRole("navigation", { name: "Primary navigation" }).waitFor();
+
+  for (const width of [1440, 1024, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await fitsPageWidth(page), true, `Page width at ${width}px`);
+  }
+  const [stackedLeft, stackedRight] = await Promise.all([spending, activity].map((section) => section.boundingBox()));
+  assert.equal(stackedLeft.x, stackedRight.x);
+  assert.ok(stackedRight.y > stackedLeft.y);
+});
+
+test("ignores a superseded period's late figures and keeps an overdrawn cash sign", async (t) => {
+  let releaseFirst;
+  const firstHeld = new Promise((resolve) => { releaseFirst = resolve; });
+  let firstSettled;
+  const firstDone = new Promise((resolve) => { firstSettled = resolve; });
+  const overdrawn = { ...cashAccount, balance: "-50.25" };
+  const { page, cash, period, accounts } = await openOverview(t, {
+    current: (route) => route.fulfill({ json: { accounts: [overdrawn], summary: { ...juneSummary, balance: "-50.25" } } }),
+    period: async (route, query) => {
+      const range = { from: query.get("from"), to: query.get("to") };
+      if (range.from === "2026-04-01") {
+        await firstHeld;
+        // The browser may already have cancelled this request.
+        await route.fulfill({ json: { accounts: [], summary: { ...juneSummary, income: "44.44", ...range } } }).catch(() => {});
+        return firstSettled();
+      }
+      return route.fulfill({ json: { accounts: [], summary: { ...maySummary, ...range } } });
+    },
+  });
+  await cash.getByText("-SGD 50.25", { exact: true }).waitFor();
+  await accounts.getByText("-SGD 50.25", { exact: true }).waitFor();
+
+  await applyPeriod(period, "2026-04-01", "2026-04-30");
+  await period.getByRole("status").filter({ hasText: "Loading 1 Apr 2026 to 30 Apr 2026" }).waitFor();
+  await applyPeriod(period, "2026-05-02", "2026-05-31");
+  await period.getByText("-SGD 120.00", { exact: true }).waitFor();
+  releaseFirst();
+  await firstDone;
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await period.getByRole("status").filter({ hasText: "2 May 2026 to 31 May 2026" }).waitFor();
+  await period.getByText("-SGD 120.00", { exact: true }).waitFor();
+  assert.equal(await period.getByText("SGD 44.44").count(), 0);
+  await cash.getByText("-SGD 50.25", { exact: true }).waitFor();
 });
