@@ -2,6 +2,10 @@ import type { FinancialAccount } from "@finscope/contracts/financial-accounts";
 
 export const accountTypeLabels = { bank: "Bank", brokerage: "Brokerage" };
 
+export function accountRowId(accountId: string) {
+  return `account-${accountId}`;
+}
+
 export type LabeledAccount<T extends FinancialAccount = FinancialAccount> = T & { label: string };
 
 export function labelFinancialAccounts<T extends FinancialAccount>(accounts: T[]): LabeledAccount<T>[] {
