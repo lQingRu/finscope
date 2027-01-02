@@ -906,6 +906,31 @@ test("prefills Need or Want from the expense category and lets the owner change 
   assert.equal("needOrWant" in sent[1], false);
 });
 
+test("correcting an expense keeps the Need or Want the owner chose", async (t) => {
+  const [bank] = historyAccounts;
+  const transaction = {
+    id: "50000000-0000-4000-8000-000000000042", accountId: bank.id, type: "expense",
+    category: "Travel", needOrWant: "Need", amount: "12.34", date: "2026-06-02", description: "Work flight",
+  };
+  const sent = [];
+  const page = await openWorkspace(t, {
+    path: `/transactions?account=${bank.id}`,
+    accounts: [bank],
+    readHistory: (route) => route.fulfill({ json: { transactions: [transaction], transfers: [] } }),
+    write: async (route) => {
+      sent.push(route.request().postDataJSON());
+      return route.fulfill({ json: { ...transaction, ...sent[0] } });
+    },
+  });
+  await page.getByRole("button", { name: /^Edit Travel transaction/ }).click();
+  const editor = page.getByRole("region", { name: "Edit transaction" });
+  assert.equal(await editor.getByLabel("Need or Want").inputValue(), "Need");
+  await editor.getByLabel("Amount (SGD)").fill("15.00");
+  await editor.getByRole("button", { name: "Save transaction" }).click();
+  await editor.waitFor({ state: "hidden" });
+  assert.equal(sent[0].needOrWant, "Need");
+});
+
 test("applies type, category and date filters and restores keyboard focus when cleared", async (t) => {
   const [bank] = historyAccounts;
   const transaction = {
