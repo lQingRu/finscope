@@ -2232,6 +2232,44 @@ for (const [action, submitName, path, fill] of [
   });
 }
 
+test("records once and stays open when submitted twice or dismissed while a Quick action save is in progress", async (t) => {
+  let writes = 0;
+  let finishSave;
+  const saveHeld = new Promise((resolve) => { finishSave = resolve; });
+  const page = await openWorkspace(t, {
+    accounts: [cashAccount],
+    write: async (route) => {
+      writes += 1;
+      await saveHeld;
+      return route.fulfill({ status: 201, json: {
+        ...route.request().postDataJSON(), id: "50000000-0000-4000-8000-000000000060", description: null,
+      } });
+    },
+  });
+  await page.getByRole("link", { name: "Transactions", exact: true }).click();
+  await page.waitForURL(`**/transactions?account=${cashAccount.id}`);
+  const dialog = await openQuickAction(page, "Record a transaction");
+  const amount = dialog.getByLabel("Amount (SGD)");
+  await amount.fill("3.00");
+  await dialog.getByRole("button", { name: "Record transaction", exact: true }).dblclick();
+  await dialog.getByRole("button", { name: "Recording transaction…" }).waitFor();
+  await isFocused(dialog);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => new Promise((resolve) => {
+    addEventListener("popstate", () => setTimeout(resolve), { once: true });
+    history.back();
+  }));
+  await page.waitForURL(`**/transactions?account=${cashAccount.id}`);
+  assert.equal(await dialog.isVisible(), true);
+  assert.equal(await amount.inputValue(), "3.00");
+  assert.equal(await page.getByRole("dialog", { name: "Discard unsaved changes?" }).count(), 0);
+  finishSave();
+  await page.getByRole("status").filter({ hasText: "Transaction recorded." }).waitFor();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(new URL(page.url()).pathname, "/transactions");
+  assert.equal(writes, 1);
+});
+
 test("announces each Quick action save anew and refreshes the page it was recorded from", async (t) => {
   const saved = [];
   const page = await openWorkspace(t, {
